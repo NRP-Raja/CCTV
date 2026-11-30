@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 import cv2
 
@@ -14,6 +15,37 @@ class VideoInfo:
     height: int
     fps: float
     frame_count: int
+
+
+class FrameSource(Protocol):
+    info: VideoInfo
+
+    def read(self): ...
+
+    def close(self) -> None: ...
+
+
+class FileFrameSource:
+    def __init__(self, path: Path):
+        self.capture = cv2.VideoCapture(str(path.resolve()))
+        if not self.capture.isOpened():
+            self.capture.release()
+            raise ValueError("Could not open the video.")
+        fps = float(self.capture.get(cv2.CAP_PROP_FPS))
+        if fps <= 0 or fps >= 1000:
+            fps = 25.0
+        self.info = VideoInfo(
+            width=int(self.capture.get(cv2.CAP_PROP_FRAME_WIDTH)),
+            height=int(self.capture.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+            fps=fps,
+            frame_count=int(self.capture.get(cv2.CAP_PROP_FRAME_COUNT)),
+        )
+
+    def read(self):
+        return self.capture.read()
+
+    def close(self) -> None:
+        self.capture.release()
 
 
 def validate_video(path: Path, max_bytes: int = MAX_FILE_BYTES) -> VideoInfo:

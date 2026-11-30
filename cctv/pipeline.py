@@ -1,14 +1,61 @@
-import cv2
-import time
-import uuid
-from dataclasses import dataclass
+import logging
+import threading
+from collections import deque
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+import cv2
+import numpy as np
+
+from cctv.alerts import AlertSink, SimulatedAlertSink
+from cctv.categories import classify_movement
 from cctv.config import DetectionSettings
 from cctv.events import EventState, EventStateMachine
 from cctv.motion import MotionDetector
+from cctv.recorder import BufferedFrame, EventRecorder, RecordedEvent
 from cctv.storage import EventRepository
+from cctv.video import FileFrameSource, FrameSource
+from cctv.zones import draw_zone_outlines
+
+
+@dataclass
+class PipelineSnapshot:
+    processed: int = 0
+    total_frames: int = 0
+    source_seconds: float = 0.0
+    phase: str = "idle"
+    frame: np.ndarray | None = None
+    light_on: bool = False
+
+
+class PipelineProgress:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._snapshot = PipelineSnapshot()
+
+    def update(self, snapshot: PipelineSnapshot) -> None:
+        with self._lock:
+            self._snapshot = PipelineSnapshot(
+                processed=snapshot.processed,
+                total_frames=snapshot.total_frames,
+                source_seconds=snapshot.source_seconds,
+                phase=snapshot.phase,
+                frame=snapshot.frame.copy() if snapshot.frame is not None else None,
+                light_on=snapshot.light_on,
+            )
+
+    def snapshot(self) -> PipelineSnapshot:
+        with self._lock:
+            item = self._snapshot
+            return PipelineSnapshot(
+                processed=item.processed,
+                total_frames=item.total_frames,
+                source_seconds=item.source_seconds,
+                phase=item.phase,
+                frame=item.frame.copy() if item.frame is not None else None,
+                light_on=item.light_on,
+            )
 
 
 @dataclass
@@ -19,6 +66,7 @@ class PipelineResult:
     frames_processed: int
     detections: int
     error: str | None = None
+    events: list[RecordedEvent] = field(default_factory=list)
 
 
 class VideoPipeline:
@@ -26,164 +74,207 @@ class VideoPipeline:
         self,
         clips_dir: Path,
         repository: EventRepository,
+        alerts: AlertSink | None = None,
         on_preview: Callable[[object, int, int], None] | None = None,
     ):
         self.clips_dir = clips_dir.resolve()
         self.clips_dir.mkdir(parents=True, exist_ok=True)
         self.repository = repository
+        self.alerts = alerts or SimulatedAlertSink(
+            repository, repository.db_path.parent / "alerts.log", away_mode=False
+        )
         self.on_preview = on_preview
 
     def process(
         self,
-        source_path: Path,
+        source: Path | FrameSource,
         settings: DetectionSettings,
         cancel_check: Callable[[], bool] | None = None,
+        progress: PipelineProgress | None = None,
+        away_mode: bool = False,
     ) -> PipelineResult:
-        source_path = source_path.resolve()
-        capture = cv2.VideoCapture(str(source_path))
-        writer = None
-        detector = MotionDetector(settings)
-        event_state = EventStateMachine()
-        event_ids: list[str] = []
-        clip_paths: list[Path] = []
-        event_id = None
-        clip_path = None
-        frames_processed = 0
-        detections = 0
-        quiet_frames = 0
-        started_frame = None
-        ended_frame = None
-
-        fps = float(capture.get(cv2.CAP_PROP_FPS))
-        if fps <= 0 or fps >= 1000:
-            fps = 25.0
-        width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
-        height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
-
-        def save_current(status: str = "saved", error: str | None = None) -> None:
-            nonlocal writer, event_id, clip_path, started_frame, ended_frame
-            if writer is not None:
-                writer.release()
-                writer = None
-            if event_id and clip_path:
-                duration = (
-                    max(0.0, (ended_frame - started_frame) / fps)
-                    if started_frame is not None and ended_frame is not None
-                    else 0.0
-                )
-                self.repository.finalise_event(
-                    event_id,
-                    clip_path,
-                    duration,
-                    detections,
-                    status,
-                    error_message=error,
-                    started_at=f"{started_frame / fps:.3f}" if started_frame is not None else None,
-                    ended_at=f"{ended_frame / fps:.3f}" if ended_frame is not None else None,
-                )
-                if status == "saved":
-                    clip_paths.append(clip_path)
-                event_ids.append(event_id)
-            event_id = None
-            clip_path = None
-            started_frame = None
-            ended_frame = None
-
         try:
-            if not capture.isOpened():
-                return PipelineResult("failed", [], [], 0, 0, "Could not open the video.")
+            source_label = source.name if isinstance(source, Path) else "video"
+            frame_source = FileFrameSource(source) if isinstance(source, Path) else source
+        except (OSError, ValueError) as exc:
+            return PipelineResult("failed", [], [], 0, 0, str(exc))
+        alerts = SimulatedAlertSink(
+            self.repository,
+            self.repository.db_path.parent / "alerts.log",
+            away_mode=away_mode,
+        )
+        run = _PipelineRun(
+            self.clips_dir,
+            self.repository,
+            frame_source,
+            source_label,
+            settings,
+            alerts,
+            cancel_check,
+            progress,
+            self.on_preview,
+        )
+        return run.execute()
 
+
+class _PipelineRun:
+    def __init__(
+        self,
+        clips_dir: Path,
+        repository: EventRepository,
+        source: FrameSource,
+        source_label: str,
+        settings: DetectionSettings,
+        alerts: SimulatedAlertSink,
+        cancel_check: Callable[[], bool] | None,
+        progress: PipelineProgress | None,
+        on_preview: Callable[[object, int, int], None] | None,
+    ):
+        self.clips_dir = clips_dir
+        self.repository = repository
+        self.source = source
+        self.source_label = source_label
+        self.settings = settings
+        self.alerts = alerts
+        self.cancel_check = cancel_check or (lambda: False)
+        self.progress = progress
+        self.on_preview = on_preview
+        self.detector = MotionDetector(settings)
+        self.machine = EventStateMachine()
+        fps = source.info.fps if source.info.fps > 0 else 25.0
+        self.fps = fps
+        self.source_duration = source.info.frame_count / fps if source.info.frame_count > 0 else 0
+        self.buffer = deque(maxlen=max(1, round(fps * settings.pre_roll_seconds)))
+        self.recorder: EventRecorder | None = None
+        self.events: list[RecordedEvent] = []
+        self.frames_processed = 0
+        self.detections = 0
+        self.quiet_frames = 0
+        self.error: str | None = None
+
+    def execute(self) -> PipelineResult:
+        status = "completed"
+        try:
             while True:
-                if cancel_check and cancel_check():
-                    event_state.cancel()
-                    save_current("cancelled", "Processing cancelled by user.")
-                    return PipelineResult(
-                        "cancelled",
-                        event_ids,
-                        clip_paths,
-                        frames_processed,
-                        detections,
-                    )
-
-                ok, frame = capture.read()
+                if self.cancel_check():
+                    status = "cancelled"
+                    self._finish_event("cancelled", "Processing cancelled by user.")
+                    break
+                ok, frame = self.source.read()
                 if not ok:
                     break
-
-                result = detector.detect(frame)
-                timestamp_seconds = frames_processed / fps
-                timestamp = f"{int(timestamp_seconds // 60):02d}:{timestamp_seconds % 60:04.1f}"
-
-                if result.detected:
-                    detections += 1
-                    quiet_frames = 0
-                    if event_state.candidate(settings.persistence_frames):
-                        if writer is None:
-                            event_id = self.repository.create_event(source_path.name, settings.to_dict())
-                            clip_name = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.mp4"
-                            clip_path = self.clips_dir / clip_name
-                            writer = cv2.VideoWriter(
-                                str(clip_path),
-                                cv2.VideoWriter_fourcc(*"mp4v"),
-                                fps,
-                                (width, height),
-                            )
-                            if not writer.isOpened():
-                                writer.release()
-                                writer = None
-                                event_state.fail()
-                                raise RuntimeError("OpenCV could not create a playable MP4 writer.")
-                            started_frame = frames_processed
-                else:
-                    event_state.no_motion()
-                    if event_state.state == EventState.POST_EVENT:
-                        quiet_frames += 1
-
-                if writer is not None:
-                    for contour in result.contours:
-                        x, y, w, h = cv2.boundingRect(contour)
-                        cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 220, 0), 2)
-                    cv2.putText(
-                        frame,
-                        f"Motion  {timestamp}",
-                        (12, 32),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.75,
-                        (0, 220, 0),
-                        2,
-                    )
-                    writer.write(frame)
-                    ended_frame = frames_processed
-
-                    if quiet_frames >= settings.quiet_seconds * fps:
-                        event_state.finalise()
-                        save_current("saved")
-                        event_state.save()
-                        detector.reset()
-                        event_state = EventStateMachine()
-                        quiet_frames = 0
-
-                frames_processed += 1
-                if self.on_preview and frames_processed % max(1, int(fps // 10)) == 0:
-                    self.on_preview(frame, frames_processed, int(frames_processed / fps))
-
-            if writer is not None:
-                event_state.finalise()
-                save_current("saved")
-
-            return PipelineResult("completed", event_ids, clip_paths, frames_processed, detections)
+                self._process_frame(frame)
+            if self.recorder:
+                self._finish_event("saved")
         except Exception as exc:
-            if writer is not None:
-                writer.release()
-            if event_id:
-                self.repository.finalise_event(
-                    event_id,
-                    clip_path or self.clips_dir / "failed.mp4",
-                    frames_processed / fps,
-                    detections,
-                    "failed",
-                    error_message=str(exc),
-                )
-                event_ids.append(event_id)
-            return PipelineResult("failed", event_ids, clip_paths, frames_processed, detections, str(exc))
+            logging.getLogger("cctv.pipeline").exception("Video processing failed")
+            self.error = str(exc)
+            status = "failed"
+            if self.recorder:
+                self._finish_event("failed", self.error)
         finally:
-            capture.release()
+            self.source.close()
+            self._publish_progress(None, "complete" if status != "failed" else "failed")
+        return self._result(status)
+
+    def _process_frame(self, frame: np.ndarray) -> None:
+        frame_number = self.frames_processed
+        result = self.detector.detect(frame)
+        buffered = BufferedFrame(frame.copy(), frame_number, result.detected, result.contours)
+        if self.recorder is None:
+            self.buffer.append(buffered)
+
+        if result.detected:
+            self.detections += 1
+            self.quiet_frames = 0
+            confirmed = self.machine.candidate(self.settings.persistence_frames)
+            if confirmed and self.recorder is None:
+                self._start_event(frame, result.contours, result.zone)
+            elif self.recorder is not None:
+                self.recorder.write(frame, frame_number, True, result.contours)
+        else:
+            self.machine.no_motion()
+            if self.recorder is not None:
+                self.recorder.write(frame, frame_number, False)
+                if self.machine.state == EventState.POST_EVENT:
+                    self.quiet_frames += 1
+                if self.quiet_frames >= self.settings.quiet_seconds * self.fps:
+                    self.machine.finalise()
+                    self._finish_event("saved")
+                    self.machine = EventStateMachine()
+                    self.quiet_frames = 0
+                    self.buffer.clear()
+
+        self.alerts.advance(frame_number / self.fps)
+        self.frames_processed += 1
+        if self.on_preview and self.frames_processed % max(1, int(self.fps // 10)) == 0:
+            self.on_preview(frame, self.frames_processed, int(self.frames_processed / self.fps))
+        self._publish_progress(frame, "recording" if self.recorder else "analysing")
+
+    def _start_event(self, frame, contours, zone) -> None:
+        category = classify_movement(contours, frame.shape)
+        recorder = EventRecorder(
+            self.clips_dir,
+            self.repository,
+            self.alerts,
+            self.fps,
+            self.source.info.width,
+            self.source.info.height,
+            self.source_label,
+            self.source_duration,
+            self.settings,
+            category,
+            zone or ("Whole frame" if not self.settings.zones else "Outside monitored zones"),
+        )
+        recorder.start(list(self.buffer))
+        self.recorder = recorder
+        self.buffer.clear()
+
+    def _finish_event(self, status: str, error: str | None = None) -> None:
+        if self.recorder is None:
+            return
+        recorded = self.recorder.finish(status, error)
+        if recorded:
+            self.events.append(recorded)
+        self.recorder = None
+
+    def _publish_progress(self, frame, phase: str) -> None:
+        if self.progress:
+            preview = frame.copy() if frame is not None else None
+            if preview is not None:
+                draw_zone_outlines(preview, self.settings.zones)
+                cv2.putText(
+                    preview,
+                    f"{phase.title()}  {self.frames_processed / self.fps:05.1f}s",
+                    (12, 32),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.65,
+                    (255, 255, 255),
+                    2,
+                    cv2.LINE_AA,
+                )
+            self.progress.update(
+                PipelineSnapshot(
+                    processed=self.frames_processed,
+                    total_frames=self.source.info.frame_count,
+                    source_seconds=self.frames_processed / self.fps,
+                    phase=phase,
+                    frame=preview,
+                    light_on=self.alerts.light_on,
+                )
+            )
+
+    def _result(self, status: str) -> PipelineResult:
+        return PipelineResult(
+            status=status,
+            event_ids=[item.event_id for item in self.events],
+            clip_paths=[
+                item.clip_path
+                for item in self.events
+                if item.status in {"saved", "cancelled"} and item.clip_path.is_file()
+            ],
+            frames_processed=self.frames_processed,
+            detections=self.detections,
+            error=self.error,
+            events=self.events,
+        )

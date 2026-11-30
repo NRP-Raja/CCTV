@@ -1,14 +1,24 @@
 # CCTV Smart Home Security Camera System
 
-Python-based prototype for the CSY3058 Media Technology assessment. Documentation-first; see [docs index](docs/README.md).
+A local-first Python prototype for analysing video for motion and reviewing
+annotated event clips. See the [documentation index](docs/README.md) and
+[improvement notes](docs/improvements/README.md).
 
-## Implementation
+## Features
 
-The prototype provides local video import, frame processing, MOG2 motion
-detection, timestamp and bounding-box annotation, event MP4 clips, SQLite
-event metadata, and a Streamlit dashboard.
+- Import and validate local MP4, AVI, MOV, MKV or WebM files (up to 2 GB).
+- Detect motion with OpenCV MOG2; adjust sensitivity, minimum frame-area
+  percentage, persistence, quiet period and pre-roll.
+- Define rectangular include/exclude zones and apply cautious shape-based
+  human, pet, vehicle or unknown labels. These are heuristics, not identity
+  recognition.
+- Review, filter, download and delete event clips; inspect event metadata and
+  simulated away-mode alerts.
+- Store clips and SQLite metadata locally. Optional FFmpeg converts saved
+  clips to browser-friendly H.264 when available; the app reports when it
+  cannot convert.
 
-### Setup
+## Setup
 
 ```powershell
 python -m venv .venv
@@ -17,21 +27,26 @@ python -m pip install -r requirements\requirements.txt
 python -m streamlit run app.py
 ```
 
-Open the URL printed by Streamlit, select a supported video, tune detection
-settings, and choose **Start analysis**. Only synthetic, licensed or
-consented footage should be used.
+Open the URL printed by Streamlit, select a supported video and choose
+**Start analysis**. FFmpeg is optional but recommended for browser playback of
+saved clips. Use only synthetic, licensed or consented footage.
 
-### Tests
+## Tests
 
 ```powershell
 python -m pytest -q
 ```
 
-Generated footage, clips, databases and temporary uploads are ignored by Git
-and remain under `data/`.
+Generated footage, clips, databases, logs and temporary uploads stay under
+`data/` and are ignored by Git.
 
-**Core scope:** import video, detect motion, save annotated event clips. Proposed stack: Python, OpenCV, Streamlit, SQLite metadata and local clip files. File input and classical motion detection first; webcam/person detection are stretch features.
+## Scope and evaluation
 
-**Assignment details recorded during planning:** deadline 24 January 2027, 17:00 UK; working rubric implementation 40%, research 20%, design 20%, evaluation 10%, report 10%. Verify against the official NILE brief. Never commit CCTV footage, generated clips, DB files or secrets.
+This prototype detects movement; it does not identify a person or determine
+that an intrusion occurred. Lighting changes, camera shake, occlusion,
+distance and camera angle can cause missed detections or false alarms.
 
-Current state: documentation scaffold committed. Brief verification and requirement sign-off are the next tasks
+The official assignment brief and suitable labelled/consented evaluation
+footage have not been verified or supplied. Therefore rubric traceability,
+precision/recall, usability and performance claims remain outstanding; do not
+treat synthetic regression tests as real-world evaluation.

@@ -30,3 +30,4 @@ tmp/
 Thumbs.db
 .vscode/
 .idea/
+.streamlit/secrets.toml

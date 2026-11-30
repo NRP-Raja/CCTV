@@ -5,11 +5,45 @@ import cv2
 import numpy as np
 import pytest
 
-from cctv.config import DetectionSettings
+from cctv.categories import classify_movement
+from cctv.config import DetectionSettings, MotionZone
 from cctv.events import EventState, EventStateMachine
-from cctv.pipeline import VideoPipeline
+from cctv.motion import MotionDetector
+from cctv.pipeline import PipelineProgress, VideoPipeline
 from cctv.storage import EventRepository
 from cctv.video import validate_video
+
+
+FPS = 10
+SIZE = (160, 120)
+
+
+def write_video(path: Path, event_windows=(), fps: int = FPS, frames: int = 100, contrast: int = 230):
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, SIZE)
+    assert writer.isOpened()
+    for frame_number in range(frames):
+        frame = np.zeros((SIZE[1], SIZE[0], 3), dtype=np.uint8)
+        for start, end in event_windows:
+            if start <= frame_number < end:
+                x = 10 + ((frame_number - start) * 4) % 90
+                cv2.rectangle(frame, (x, 30), (x + 29, 74), (contrast, contrast, contrast), -1)
+        writer.write(frame)
+    writer.release()
+
+
+def process_video(path: Path, tmp_path: Path, **settings_overrides):
+    repository = EventRepository(tmp_path / "events.sqlite3")
+    values = dict(
+        sensitivity=5,
+        min_area_pct=0.4,
+        persistence_frames=3,
+        quiet_seconds=0.5,
+        pre_roll_seconds=1.0,
+    )
+    values.update(settings_overrides)
+    settings = DetectionSettings(**values)
+    result = VideoPipeline(tmp_path / "clips", repository).process(path, settings)
+    return result, repository
 
 
 def test_validate_video_rejects_missing(tmp_path):
@@ -26,23 +60,17 @@ def test_validate_video_rejects_wrong_extension(tmp_path):
 
 def test_validate_synthetic_video(tmp_path):
     path = tmp_path / "motion.mp4"
-    writer = cv2.VideoWriter(
-        str(path),
-        cv2.VideoWriter_fourcc(*"mp4v"),
-        10,
-        (160, 120),
-    )
-    assert writer.isOpened()
-    for index in range(20):
-        frame = np.zeros((120, 160, 3), dtype=np.uint8)
-        cv2.rectangle(frame, (index * 3, 40), (20 + index * 3, 80), (255, 255, 255), -1)
-        writer.write(frame)
-    writer.release()
-
+    write_video(path, [(5, 25)], frames=30)
     info = validate_video(path)
-    assert info.width == 160
-    assert info.height == 120
-    assert info.fps == 10
+    assert info.width == SIZE[0]
+    assert info.height == SIZE[1]
+    assert info.fps == FPS
+
+
+def test_settings_validate_ranges_and_sensitivity_mapping():
+    with pytest.raises(ValueError, match="Sensitivity"):
+        DetectionSettings(sensitivity=11)
+    assert DetectionSettings(sensitivity=10).var_threshold < DetectionSettings(sensitivity=1).var_threshold
 
 
 def test_event_state_transitions():
@@ -56,57 +84,194 @@ def test_event_state_transitions():
     assert state.state == EventState.POST_EVENT
 
 
-def test_repository_persists_event(tmp_path):
-    db_path = tmp_path / "test.sqlite3"
-    repository = EventRepository(db_path)
-    event_id = repository.create_event("test.mp4", {"sensitivity": 24})
-    clip_path = tmp_path / "event.mp4"
+def test_zone_mask_ignores_motion_outside_included_zone():
+    zone = MotionZone("Front door", 0, 0, 45, 100, "include")
+    detector = MotionDetector(DetectionSettings(zones=(zone,), min_area_pct=0.4))
+    background = np.zeros((120, 160, 3), dtype=np.uint8)
+    detector.detect(background)
+    outside = background.copy()
+    cv2.rectangle(outside, (100, 30), (130, 75), (255, 255, 255), -1)
+    result = detector.detect(outside)
+    assert not result.detected
+    assert not np.any(result.mask[:, 72:])
+
+
+def test_movement_classifier_returns_categories_and_unknown():
+    human = np.zeros((120, 160), dtype=np.uint8)
+    cv2.rectangle(human, (30, 20), (60, 100), 255, -1)
+    human_contours, _ = cv2.findContours(human, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    assert classify_movement(human_contours, (120, 160, 3)) == "human"
+
+    vehicle = np.zeros((120, 160), dtype=np.uint8)
+    cv2.rectangle(vehicle, (20, 50), (120, 85), 255, -1)
+    vehicle_contours, _ = cv2.findContours(vehicle, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    assert classify_movement(vehicle_contours, (120, 160, 3)) == "vehicle"
+    assert classify_movement((), (120, 160, 3)) == "unknown"
+
+
+def test_repository_persists_event_with_float_times(tmp_path):
+    repository = EventRepository(tmp_path / "test.sqlite3")
+    event_id = repository.create_event(
+        "test.mp4", {"sensitivity": 5}, source_duration=10, pre_roll_seconds=2
+    )
+    clip_path = tmp_path / "clips" / "event.mp4"
+    clip_path.parent.mkdir()
     clip_path.write_bytes(b"mp4")
     repository.finalise_event(
-        event_id,
-        clip_path,
-        1.5,
-        10,
-        "saved",
-        started_at="0.100",
-        ended_at="1.600",
+        event_id, clip_path, 1.5, 10, "saved", started_at=0.1, ended_at=1.6
     )
 
-    events = repository.list_events()
-    assert len(events) == 1
-    assert events[0]["id"] == event_id
-    assert events[0]["status"] == "saved"
-    assert events[0]["duration"] == 1.5
+    event = repository.list_events()[0]
+    assert event["id"] == event_id
+    assert event["status"] == "saved"
+    assert event["duration"] == 1.5
+    assert event["started_at"] == pytest.approx(0.1)
+    assert event["clip_path"] == "clips/event.mp4"
 
 
-def test_pipeline_processes_synthetic_video(tmp_path):
+def test_repository_migrates_legacy_text_timestamps(tmp_path):
+    db_path = tmp_path / "legacy.sqlite3"
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE events (
+                id TEXT PRIMARY KEY, source_label TEXT NOT NULL, started_at TEXT,
+                ended_at TEXT, created_at TEXT NOT NULL, duration REAL NOT NULL DEFAULT 0,
+                detection_count INTEGER NOT NULL DEFAULT 0, clip_path TEXT,
+                status TEXT NOT NULL, settings_json TEXT NOT NULL,
+                settings_version TEXT NOT NULL, error_message TEXT
+            )
+            """
+        )
+        connection.execute(
+            "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("event-1", "legacy.mp4", "1.25", "3.5", "2026-11-30T10:00:00+00:00",
+             2.25, 4, None, "saved", "{}", "1.0", None),
+        )
+
+    EventRepository(db_path)
+    with sqlite3.connect(db_path) as connection:
+        columns = {row[1]: row[2] for row in connection.execute("PRAGMA table_info(events)")}
+        row = connection.execute("SELECT started_at, ended_at FROM events WHERE id='event-1'").fetchone()
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+    assert columns["started_at"] == "REAL"
+    assert row == (1.25, 3.5)
+    assert version == 3
+
+
+def test_pipeline_saves_playable_annotated_clip_and_metadata(tmp_path):
     source = tmp_path / "source.mp4"
-    writer = cv2.VideoWriter(
-        str(source),
-        cv2.VideoWriter_fourcc(*"mp4v"),
-        10,
-        (160, 120),
-    )
-    assert writer.isOpened()
-    for index in range(35):
-        frame = np.zeros((120, 160, 3), dtype=np.uint8)
-        if 5 <= index <= 20:
-            cv2.rectangle(frame, (40, 35), (100, 90), (255, 255, 255), -1)
-        writer.write(frame)
-    writer.release()
+    write_video(source, [(10, 30)], frames=60)
+    result, repository = process_video(source, tmp_path)
 
-    repository = EventRepository(tmp_path / "events.sqlite3")
-    clips_dir = tmp_path / "clips"
-    result = VideoPipeline(clips_dir, repository).process(
+    assert result.status == "completed"
+    assert len(result.clip_paths) == 1
+    clip = result.clip_paths[0]
+    capture = cv2.VideoCapture(str(clip))
+    try:
+        ok, frame = capture.read()
+        assert capture.isOpened() and ok
+        assert capture.get(cv2.CAP_PROP_FRAME_COUNT) > 0
+        green_annotation = False
+        while ok:
+            green_annotation |= bool(
+                np.any(
+                    (frame[:, :, 1] > 150)
+                    & (frame[:, :, 1] > frame[:, :, 2] * 1.5)
+                )
+            )
+            ok, frame = capture.read()
+        assert green_annotation
+    finally:
+        capture.release()
+
+    event = repository.list_events()[0]
+    assert event["status"] == "saved"
+    assert event["clip_path"] == clip.relative_to(tmp_path).as_posix()
+    assert event["duration"] > 0
+    assert event["category"] == "human"
+    assert event["warning_message"] is None
+    assert clip.with_suffix(".json").is_file()
+
+
+def test_two_events_have_independent_detection_counts(tmp_path):
+    source = tmp_path / "two-events.mp4"
+    write_video(source, [(10, 28), (55, 73)], frames=100)
+    result, repository = process_video(source, tmp_path)
+    events = sorted(repository.list_events(), key=lambda event: event["started_at"])
+
+    assert result.status == "completed"
+    assert len(result.clip_paths) == 2
+    assert len(events) == 2
+    assert events[0]["detection_count"] == events[1]["detection_count"]
+    assert result.detections >= sum(event["detection_count"] for event in events)
+
+
+def test_clip_includes_preroll_before_first_motion(tmp_path):
+    source = tmp_path / "preroll.mp4"
+    write_video(source, [(20, 40)], frames=70)
+    result, repository = process_video(source, tmp_path, pre_roll_seconds=1.0)
+    event = repository.list_events()[0]
+
+    assert result.clip_paths
+    assert event["started_at"] <= 2.0
+    assert event["pre_roll_seconds"] == 1.0
+
+
+def test_sensitivity_increase_does_not_reduce_faint_motion(tmp_path):
+    source = tmp_path / "faint.mp4"
+    write_video(source, [(10, 35)], frames=70, contrast=24)
+    counts = []
+    for sensitivity in (1, 5, 10):
+        result, _ = process_video(
+            source,
+            tmp_path / f"sensitivity-{sensitivity}",
+            sensitivity=sensitivity,
+        )
+        counts.append(result.detections)
+    assert counts == sorted(counts)
+
+
+def test_zone_accepts_motion_inside_and_ignores_outside(tmp_path):
+    outside_source = tmp_path / "outside.mp4"
+    write_video(outside_source, [(10, 30)], frames=60)
+    outside_zone = MotionZone("Door", 0, 0, 5, 100, "include")
+    outside, _ = process_video(outside_source, tmp_path / "outside", zones=(outside_zone,))
+    assert not outside.clip_paths
+
+    inside_source = tmp_path / "inside.mp4"
+    write_video(inside_source, [(10, 30)], frames=60)
+    inside_zone = MotionZone("Door", 0, 0, 50, 100, "include")
+    inside, repository = process_video(inside_source, tmp_path / "inside", zones=(inside_zone,))
+    assert len(inside.clip_paths) == 1
+    assert repository.list_events()[0]["zone"] == "Door"
+
+
+def test_cancel_saves_open_clip_as_cancelled(tmp_path):
+    source = tmp_path / "cancel.mp4"
+    write_video(source, [(5, 80)], frames=100)
+    repository = EventRepository(tmp_path / "cancel.sqlite3")
+    checks = 0
+
+    def cancel_after_motion():
+        nonlocal checks
+        checks += 1
+        return checks >= 20
+
+    result = VideoPipeline(tmp_path / "cancel-clips", repository).process(
         source,
         DetectionSettings(
-            sensitivity=20,
-            min_area=500,
+            sensitivity=5,
+            min_area_pct=0.4,
             persistence_frames=2,
-            quiet_seconds=0.5,
+            quiet_seconds=1.0,
+            pre_roll_seconds=0.5,
         ),
+        cancel_check=cancel_after_motion,
+        progress=PipelineProgress(),
     )
-
-    assert result.status in ("completed", "cancelled")
-    assert result.frames_processed == 35
-    assert result.error is None
+    event = repository.list_events()[0]
+    assert result.status == "cancelled"
+    assert event["status"] == "cancelled"
+    assert event["clip_path"]
+    assert (tmp_path / event["clip_path"]).is_file()

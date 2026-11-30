@@ -1,9 +1,20 @@
 # Motion Detection Logic
 
-Candidate: OpenCV background subtraction MOG2/KNN; compare frame-difference baseline if feasible. Choose from measured results.
+The implemented detector uses OpenCV MOG2 background subtraction. Each frame
+is preprocessed, converted to a foreground mask, filtered by minimum contour
+area and configured zones, then passed through persistence confirmation and
+the event state machine. Bounding boxes and category heuristics are drawn on
+recorded event frames.
 
-Stages: frame prep; light blur; foreground mask; threshold/cleanup morphology if justified; contours/components; minimum area and ROI filter; temporal confirmation; overlay.
+The UI exposes sensitivity from 1–10 (higher means more sensitive), minimum
+contour area as a percentage of frame area, confirmation persistence and the
+quiet period. A bounded pre-roll buffer can include frames preceding confirmed
+motion. Include zones restrict detection to configured rectangles; exclude
+zones suppress motion within them.
 
-Parameters: model learning rate, sensitivity, minimum area, blur/morphology, ROI, persistence threshold, quiet period. Explain UI controls.
-
-For each frame, preprocess, create mask, clean, extract/filter regions, confirm, update event manager, annotate. Challenges include light/shadows, camera shake, moving background, compression, low contrast, occlusion and background adaptation. Motion is not proof of person/intrusion. Evaluate static, movement, noise, lighting and shake; label ground truth.
+The broad human/pet/vehicle labels are based on contour shape and are not a
+trained classifier. Motion is not proof of a person or an intrusion.
+Lighting/shadows, camera shake, moving backgrounds, compression, low contrast,
+occlusion, camera angle and background adaptation can cause false alarms or
+missed events. Real-world precision/recall and robustness remain unmeasured
+until suitable labelled, consented footage is available.

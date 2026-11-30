@@ -15,11 +15,17 @@ Record commits, test commands, evidence and decisions per ticket.
 
 ## Implementation evidence
 
-- P0-01/P0-03: Python environment and pinned dependencies in `requirements/requirements.txt`.
-- P0-04: local media, clips and SQLite database patterns are ignored by Git.
-- P1-01/P1-02/P1-03: `cctv/video.py` and `cctv/pipeline.py` implement validation, decode and frame preview.
-- P2-01/P2-03: `cctv/motion.py` implements MOG2 filtering with sensitivity, minimum area and persistence settings.
-- P3-01/P3-02/P3-03: `cctv/events.py`, `cctv/pipeline.py` and `cctv/storage.py` implement event states, MP4 output and SQLite metadata.
-- P4-01/P4-03: `app.py` provides Analyse, Events and Privacy/Help screens.
-- P6-02: focused core tests are in `tests/test_core.py`; run `python -m pytest -q`.
-- P6-03/P6-04: evaluation metrics and limitations remain to be completed with labelled footage and measured evidence.
+- P0-01/P0-03/P0-04: dependency setup and local-data ignore rules are documented in the README.
+- P1-01/P1-02/P1-03: `cctv/video.py` validates input; `cctv/pipeline.py` decodes frames and reports progress.
+- P2-01/P2-02/P2-03/P2-04: `cctv/motion.py` and `cctv/zones.py` implement MOG2, sensitivity, proportional area filtering, zones and persistence.
+- P3-01/P3-02/P3-03: `cctv/pipeline.py`, `cctv/recorder.py` and `cctv/storage.py` implement event states, pre-roll, annotated clips, H.264 conversion when FFmpeg is available, metadata and migration.
+- P4-01/P4-02/P4-03/P4-04: `app.py` and `app_pages/` provide analysis, cancellation, event review, zones, alerts and privacy/help.
+- P5-01/P5-05: named include/exclude zones and simulated away-mode alerts are implemented. Webcam support, a trained person detector, exports and statistics remain unimplemented.
+- P6-02: `tests/test_core.py` and `tests/test_app.py`; latest run: `python -m pytest -q` — 16 passed.
+- P6-04: limitations and privacy are described in the README and Help page.
+
+## Outstanding evidence
+
+- DOC-01/DOC-02: verify the official assignment brief and map requirements/rubric; the brief is not available here.
+- P6-01/P6-03: obtain labelled, consented footage and report measured detection/performance metrics.
+- P7-01/P7-02/P7-03: complete the report, demo and submission checklist against the verified brief.
