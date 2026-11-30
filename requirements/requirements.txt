@@ -1,0 +1,5 @@
+# Candidate dependencies; pin versions after compatibility tests.
+# opencv-python
+# numpy
+# streamlit
+# pytest
