@@ -1,8 +1,8 @@
 # CCTV Smart Home Security Camera System
 
 A local-first Python prototype for analysing video for motion and reviewing
-annotated event clips. See the [documentation index](docs/README.md) and
-[improvement notes](docs/improvements/README.md).
+annotated event clips. See the [documentation index](docs/README.md),
+[improvement tickets](docs/improvements/README.md), and [UI roadmap for Phases 1–4](docs/UI_PHASES_1_TO_4.md).
 
 ## Features
 
