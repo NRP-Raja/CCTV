@@ -29,3 +29,23 @@ Record commits, test commands, evidence and decisions per ticket.
 - DOC-01/DOC-02: verify the official assignment brief and map requirements/rubric; the brief is not available here.
 - P6-01/P6-03: obtain labelled, consented footage and report measured detection/performance metrics.
 - P7-01/P7-02/P7-03: complete the report, demo and submission checklist against the verified brief.
+
+## UI-1 verification (pending review)
+
+- UI1-01–UI1-04: single-source validation, lifecycle, progress, cancellation,
+  session preview, source-time clip ranges and settings hierarchy implemented
+  on `feat/UI1-analyse-workflow`.
+- UI1-05 automated: `python -m pytest -q` — 27 passed. Compile and
+  `git diff --check` also passed.
+- Manual browser check: Windows, Python 3.13, Streamlit 1.67, VS Code
+  integrated Chromium 150 at 1440 × 1100. Synthetic MP4 inputs, 160 × 120 at
+  10 fps: 10-second motion, 8-second static, 16-second two-event and
+  15-minute motion clips; plus an invalid MP4. Verified upload validation,
+  short and long completion, two timeline segments, no-motion state,
+  cancellation, rerun, source replacement, playback and retained preview.
+  Staged upload directory was empty afterward.
+- Screenshots: [two saved event ranges](evidence/ui1/multiple-events.png) and
+  [cancelled analysis](evidence/ui1/cancelled.png). No private footage was used.
+- Limitations: cancellation waits for any ongoing clip finalisation; frame
+  counts and source timing rely on video metadata. Real-world detection
+  accuracy and assignment-brief compliance remain unverified.

@@ -1,5 +1,6 @@
 import logging
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +28,8 @@ class PipelineSnapshot:
     phase: str = "idle"
     frame: np.ndarray | None = None
     light_on: bool = False
+    event_count: int = 0
+    elapsed_seconds: float = 0.0
 
 
 class PipelineProgress:
@@ -43,6 +46,8 @@ class PipelineProgress:
                 phase=snapshot.phase,
                 frame=snapshot.frame.copy() if snapshot.frame is not None else None,
                 light_on=snapshot.light_on,
+                event_count=snapshot.event_count,
+                elapsed_seconds=snapshot.elapsed_seconds,
             )
 
     def snapshot(self) -> PipelineSnapshot:
@@ -55,6 +60,8 @@ class PipelineProgress:
                 phase=item.phase,
                 frame=item.frame.copy() if item.frame is not None else None,
                 light_on=item.light_on,
+                event_count=item.event_count,
+                elapsed_seconds=item.elapsed_seconds,
             )
 
 
@@ -92,9 +99,10 @@ class VideoPipeline:
         cancel_check: Callable[[], bool] | None = None,
         progress: PipelineProgress | None = None,
         away_mode: bool = False,
+        source_label: str | None = None,
     ) -> PipelineResult:
         try:
-            source_label = source.name if isinstance(source, Path) else "video"
+            source_label = source_label or (source.name if isinstance(source, Path) else "video")
             frame_source = FileFrameSource(source) if isinstance(source, Path) else source
         except (OSError, ValueError) as exc:
             return PipelineResult("failed", [], [], 0, 0, str(exc))
@@ -151,6 +159,8 @@ class _PipelineRun:
         self.detections = 0
         self.quiet_frames = 0
         self.error: str | None = None
+        self.started_monotonic = time.monotonic()
+        self.last_preview: np.ndarray | None = None
 
     def execute(self) -> PipelineResult:
         status = "completed"
@@ -174,7 +184,7 @@ class _PipelineRun:
                 self._finish_event("failed", self.error)
         finally:
             self.source.close()
-            self._publish_progress(None, "complete" if status != "failed" else "failed")
+            self._publish_progress(None, status)
         return self._result(status)
 
     def _process_frame(self, frame: np.ndarray) -> None:
@@ -226,14 +236,17 @@ class _PipelineRun:
             category,
             zone or ("Whole frame" if not self.settings.zones else "Outside monitored zones"),
         )
-        recorder.start(list(self.buffer))
         self.recorder = recorder
+        recorder.start(list(self.buffer))
         self.buffer.clear()
 
     def _finish_event(self, status: str, error: str | None = None) -> None:
         if self.recorder is None:
             return
-        recorded = self.recorder.finish(status, error)
+        self._publish_progress(None, "saving")
+        recorded = self.recorder.finish(
+            status, error, on_finalise=lambda: self._publish_progress(None, "finalising")
+        )
         if recorded:
             self.events.append(recorded)
         self.recorder = None
@@ -253,14 +266,17 @@ class _PipelineRun:
                     2,
                     cv2.LINE_AA,
                 )
+                self.last_preview = preview
             self.progress.update(
                 PipelineSnapshot(
                     processed=self.frames_processed,
                     total_frames=self.source.info.frame_count,
                     source_seconds=self.frames_processed / self.fps,
                     phase=phase,
-                    frame=preview,
+                    frame=self.last_preview,
                     light_on=self.alerts.light_on,
+                    event_count=len(self.events),
+                    elapsed_seconds=time.monotonic() - self.started_monotonic,
                 )
             )
 

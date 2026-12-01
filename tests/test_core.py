@@ -10,6 +10,7 @@ from cctv.config import DetectionSettings, MotionZone
 from cctv.events import EventState, EventStateMachine
 from cctv.motion import MotionDetector
 from cctv.pipeline import PipelineProgress, VideoPipeline
+from cctv.recorder import EventRecorder
 from cctv.storage import EventRepository
 from cctv.video import validate_video
 
@@ -56,6 +57,16 @@ def test_validate_video_rejects_wrong_extension(tmp_path):
     path.write_text("test")
     with pytest.raises(ValueError, match="Unsupported format"):
         validate_video(path)
+
+
+def test_validate_video_rejects_empty_and_over_limit_files(tmp_path):
+    path = tmp_path / "invalid.mp4"
+    path.touch()
+    with pytest.raises(ValueError, match="empty"):
+        validate_video(path)
+    path.write_bytes(b"1234")
+    with pytest.raises(ValueError, match="upload limit"):
+        validate_video(path, max_bytes=3)
 
 
 def test_validate_synthetic_video(tmp_path):
@@ -275,3 +286,114 @@ def test_cancel_saves_open_clip_as_cancelled(tmp_path):
     assert event["status"] == "cancelled"
     assert event["clip_path"]
     assert (tmp_path / event["clip_path"]).is_file()
+
+
+def test_progress_reports_finalisation_and_keeps_last_frame(tmp_path):
+    source = tmp_path / "progress.mp4"
+    write_video(source, [(5, 25)], frames=40)
+    repository = EventRepository(tmp_path / "progress.sqlite3")
+
+    class ObservedProgress(PipelineProgress):
+        def __init__(self):
+            super().__init__()
+            self.phases = []
+
+        def update(self, snapshot):
+            self.phases.append(snapshot.phase)
+            super().update(snapshot)
+
+    progress = ObservedProgress()
+    result = VideoPipeline(tmp_path / "clips", repository).process(
+        source,
+        DetectionSettings(persistence_frames=2, quiet_seconds=0.5),
+        progress=progress,
+        source_label="original.mp4",
+    )
+
+    snapshot = progress.snapshot()
+    assert result.status == "completed"
+    assert "saving" in progress.phases
+    assert "finalising" in progress.phases
+    assert snapshot.phase == "completed"
+    assert snapshot.frame is not None
+    assert snapshot.event_count == len(result.events)
+    assert repository.list_events()[0]["source_label"] == "original.mp4"
+
+
+def test_cancel_progress_is_not_reported_as_complete(tmp_path):
+    source = tmp_path / "cancel-progress.mp4"
+    write_video(source, [(5, 25)], frames=40)
+    repository = EventRepository(tmp_path / "cancel-progress.sqlite3")
+    progress = PipelineProgress()
+    checks = 0
+
+    def cancel():
+        nonlocal checks
+        checks += 1
+        return checks >= 15
+
+    result = VideoPipeline(tmp_path / "clips", repository).process(
+        source,
+        DetectionSettings(persistence_frames=2),
+        cancel_check=cancel,
+        progress=progress,
+    )
+
+    assert result.status == "cancelled"
+    assert progress.snapshot().phase == "cancelled"
+    assert progress.snapshot().frame is not None
+
+
+def test_failed_event_start_releases_writer_and_marks_event_failed(tmp_path, monkeypatch):
+    source = tmp_path / "start-failure.mp4"
+    write_video(source, [(5, 25)], frames=40)
+    repository = EventRepository(tmp_path / "failure.sqlite3")
+    original_start = EventRecorder.start
+    recorder = None
+
+    def fail_after_writer_opens(self, pre_roll):
+        nonlocal recorder
+        recorder = self
+        original_start(self, pre_roll)
+        raise RuntimeError("Synthetic event start failure")
+
+    monkeypatch.setattr(EventRecorder, "start", fail_after_writer_opens)
+    result = VideoPipeline(tmp_path / "clips", repository).process(
+        source, DetectionSettings(persistence_frames=2)
+    )
+
+    assert result.status == "failed"
+    assert recorder is not None and recorder.writer is None
+    assert repository.list_events()[0]["status"] == "failed"
+    assert not list((tmp_path / "clips").glob("*.mp4"))
+
+
+def test_validation_marks_invalid_fps_as_estimated(tmp_path, monkeypatch):
+    source = tmp_path / "unknown-fps.mp4"
+    source.write_bytes(b"test")
+
+    class Capture:
+        def __init__(self, path):
+            pass
+
+        def isOpened(self):
+            return True
+
+        def read(self):
+            return True, np.zeros((120, 160, 3), dtype=np.uint8)
+
+        def get(self, prop):
+            return {
+                cv2.CAP_PROP_FRAME_WIDTH: 160,
+                cv2.CAP_PROP_FRAME_HEIGHT: 120,
+                cv2.CAP_PROP_FPS: float("nan"),
+                cv2.CAP_PROP_FRAME_COUNT: 40,
+            }[prop]
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", Capture)
+    info = validate_video(source)
+    assert info.fps == 25.0
+    assert info.fps_estimated
