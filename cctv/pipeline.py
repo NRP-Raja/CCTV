@@ -176,6 +176,8 @@ class _PipelineRun:
                 self._process_frame(frame)
             if self.recorder:
                 self._finish_event("saved")
+            if status == "completed" and self.cancel_check():
+                status = "cancelled"
         except Exception as exc:
             logging.getLogger("cctv.pipeline").exception("Video processing failed")
             self.error = str(exc)

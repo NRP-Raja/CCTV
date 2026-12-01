@@ -344,6 +344,38 @@ def test_cancel_progress_is_not_reported_as_complete(tmp_path):
     assert progress.snapshot().frame is not None
 
 
+def test_cancel_during_eof_finalisation_keeps_saved_clip(tmp_path):
+    source = tmp_path / "cancel-finalising.mp4"
+    write_video(source, [(5, 40)], frames=40)
+    repository = EventRepository(tmp_path / "cancel-finalising.sqlite3")
+    cancelled = False
+
+    class CancellingProgress(PipelineProgress):
+        def update(self, snapshot):
+            nonlocal cancelled
+            super().update(snapshot)
+            if snapshot.phase == "finalising":
+                assert snapshot.processed == 40
+                cancelled = True
+
+    progress = CancellingProgress()
+    result = VideoPipeline(tmp_path / "clips", repository).process(
+        source,
+        DetectionSettings(persistence_frames=2, quiet_seconds=10),
+        cancel_check=lambda: cancelled,
+        progress=progress,
+    )
+
+    assert cancelled
+    assert result.status == "cancelled"
+    assert progress.snapshot().phase == "cancelled"
+    assert len(result.events) == 1
+    assert result.events[0].status == "saved"
+    assert repository.list_events()[0]["status"] == "saved"
+    assert len(result.clip_paths) == 1
+    assert result.clip_paths[0].is_file()
+
+
 def test_failed_event_start_releases_writer_and_marks_event_failed(tmp_path, monkeypatch):
     source = tmp_path / "start-failure.mp4"
     write_video(source, [(5, 25)], frames=40)
