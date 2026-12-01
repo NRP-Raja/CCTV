@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import math
 from pathlib import Path
 from typing import Protocol
 
@@ -15,6 +16,7 @@ class VideoInfo:
     height: int
     fps: float
     frame_count: int
+    fps_estimated: bool = False
 
 
 class FrameSource(Protocol):
@@ -32,13 +34,15 @@ class FileFrameSource:
             self.capture.release()
             raise ValueError("Could not open the video.")
         fps = float(self.capture.get(cv2.CAP_PROP_FPS))
-        if fps <= 0 or fps >= 1000:
+        fps_estimated = not math.isfinite(fps) or fps <= 0 or fps >= 1000
+        if fps_estimated:
             fps = 25.0
         self.info = VideoInfo(
             width=int(self.capture.get(cv2.CAP_PROP_FRAME_WIDTH)),
             height=int(self.capture.get(cv2.CAP_PROP_FRAME_HEIGHT)),
             fps=fps,
             frame_count=int(self.capture.get(cv2.CAP_PROP_FRAME_COUNT)),
+            fps_estimated=fps_estimated,
         )
 
     def read(self):
@@ -72,9 +76,10 @@ def validate_video(path: Path, max_bytes: int = MAX_FILE_BYTES) -> VideoInfo:
         frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
         if width <= 0 or height <= 0:
             raise ValueError("The video dimensions are invalid.")
-        if fps <= 0 or fps >= 1000:
+        fps_estimated = not math.isfinite(fps) or fps <= 0 or fps >= 1000
+        if fps_estimated:
             fps = 25.0
     finally:
         capture.release()
 
-    return VideoInfo(width, height, fps, frame_count)
+    return VideoInfo(width, height, fps, frame_count, fps_estimated)

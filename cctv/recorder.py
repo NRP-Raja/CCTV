@@ -6,6 +6,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 import cv2
 import numpy as np
@@ -166,13 +167,20 @@ class EventRecorder:
         if motion:
             self.detection_count += 1
 
-    def finish(self, status: str = "saved", error: str | None = None) -> RecordedEvent | None:
+    def finish(
+        self,
+        status: str = "saved",
+        error: str | None = None,
+        on_finalise: Callable[[], None] | None = None,
+    ) -> RecordedEvent | None:
         if self.writer is not None:
             self.writer.release()
             self.writer = None
         if not self.event_id or not self.clip_path:
             return None
 
+        if on_finalise:
+            on_finalise()
         if status != "failed" and self.clip_path.is_file() and self._is_playable(self.clip_path):
             actual_path = self.clip_path
         else:
