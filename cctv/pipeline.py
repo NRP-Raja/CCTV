@@ -1,6 +1,8 @@
 import logging
+import math
 import threading
 import time
+import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -149,9 +151,12 @@ class _PipelineRun:
         self.on_preview = on_preview
         self.detector = MotionDetector(settings)
         self.machine = EventStateMachine()
-        fps = source.info.fps if source.info.fps > 0 else 25.0
+        fps_unavailable = not math.isfinite(source.info.fps) or not 0 < source.info.fps < 1000
+        fps = 25.0 if fps_unavailable else source.info.fps
         self.fps = fps
         self.source_duration = source.info.frame_count / fps if source.info.frame_count > 0 else 0
+        self.analysis_id = str(uuid.uuid4())
+        self.timing_estimated = source.info.fps_estimated or fps_unavailable
         self.buffer = deque(maxlen=max(1, round(fps * settings.pre_roll_seconds)))
         self.recorder: EventRecorder | None = None
         self.events: list[RecordedEvent] = []
@@ -237,6 +242,8 @@ class _PipelineRun:
             self.settings,
             category,
             zone or ("Whole frame" if not self.settings.zones else "Outside monitored zones"),
+            analysis_id=self.analysis_id,
+            timing_estimated=self.timing_estimated,
         )
         self.recorder = recorder
         recorder.start(list(self.buffer))

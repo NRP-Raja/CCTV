@@ -1,4 +1,5 @@
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -9,9 +10,11 @@ from cctv.categories import classify_movement
 from cctv.config import DetectionSettings, MotionZone
 from cctv.events import EventState, EventStateMachine
 from cctv.motion import MotionDetector
+import cctv.pipeline as pipeline_module
 from cctv.pipeline import PipelineProgress, VideoPipeline
 from cctv.recorder import EventRecorder
 from cctv.storage import EventRepository
+from cctv.ui_helpers import source_clip_ranges
 from cctv.video import validate_video
 
 
@@ -167,7 +170,45 @@ def test_repository_migrates_legacy_text_timestamps(tmp_path):
         version = connection.execute("PRAGMA user_version").fetchone()[0]
     assert columns["started_at"] == "REAL"
     assert row == (1.25, 3.5)
-    assert version == 3
+    assert version == 4
+    event = EventRepository(db_path).list_events()[0]
+    assert event["analysis_id"] is None
+    assert event["timing_estimated"] is None
+
+
+def test_repository_upgrades_v3_without_guessing_run_identity(tmp_path):
+    db_path = tmp_path / "v3.sqlite3"
+    repository = EventRepository(db_path)
+    event_id = repository.create_event("same.mp4", {}, 10.0, 0)
+    repository.finalise_event(event_id, None, 1, 2, "failed", started_at=2, ended_at=3)
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("ALTER TABLE events DROP COLUMN analysis_id")
+        connection.execute("ALTER TABLE events DROP COLUMN timing_estimated")
+        connection.execute("PRAGMA user_version=3")
+    event = EventRepository(db_path).list_events()[0]
+    assert event["id"] == event_id
+    assert event["started_at"] == 2
+    assert event["analysis_id"] is None
+    assert event["timing_estimated"] is None
+
+
+def test_source_timeline_uses_only_valid_ranges_from_the_same_run():
+    selected = {
+        "id": "one", "analysis_id": "run-one", "timing_estimated": 0,
+        "source_duration": 10.0, "started_at": 1.0, "ended_at": 3.0, "status": "saved",
+    }
+    other = {**selected, "id": "two", "started_at": 4.0, "ended_at": 5.0}
+    point = {**selected, "id": "point", "started_at": 6.0, "ended_at": 6.0}
+    different_run = {**selected, "id": "three", "analysis_id": "run-two"}
+    invalid = {**selected, "id": "bad", "ended_at": 11.0}
+    duration, ranges = source_clip_ranges([selected, other, point, different_run, invalid], selected)
+    assert duration == 10.0
+    assert [(item["event"], item["selection"]) for item in ranges] == [
+        ("one", "Selected"), ("two", "Other"), ("point", "Other")
+    ]
+    assert source_clip_ranges([selected], {**selected, "analysis_id": None}) is None
+    assert source_clip_ranges([selected], {**selected, "timing_estimated": None}) is None
+    assert source_clip_ranges([selected], {**selected, "timing_estimated": 1}) is None
 
 
 def test_pipeline_saves_playable_annotated_clip_and_metadata(tmp_path):
@@ -214,8 +255,44 @@ def test_two_events_have_independent_detection_counts(tmp_path):
     assert result.status == "completed"
     assert len(result.clip_paths) == 2
     assert len(events) == 2
+    assert events[0]["analysis_id"] == events[1]["analysis_id"]
+    assert events[0]["analysis_id"] is not None
+    assert events[0]["timing_estimated"] == 0
     assert events[0]["detection_count"] == events[1]["detection_count"]
     assert result.detections >= sum(event["detection_count"] for event in events)
+
+
+def test_separate_analyses_of_same_filename_have_different_run_ids(tmp_path):
+    source = tmp_path / "source.mp4"
+    write_video(source, [(10, 30)], frames=60)
+    first, repository = process_video(source, tmp_path)
+    second, repository = process_video(source, tmp_path)
+    assert first.status == second.status == "completed"
+    events = repository.list_events()
+    assert len(events) == 2
+    assert events[0]["source_label"] == events[1]["source_label"]
+    assert events[0]["analysis_id"] != events[1]["analysis_id"]
+
+
+@pytest.mark.parametrize(
+    ("fps", "estimated"), [(10.0, True), (0.0, False), (float("nan"), False)]
+)
+def test_pipeline_persists_estimated_timing(tmp_path, monkeypatch, fps, estimated):
+    source = tmp_path / "source.mp4"
+    write_video(source, [(10, 30)], frames=60)
+    original = pipeline_module.FileFrameSource
+
+    def estimated_source(path):
+        frame_source = original(path)
+        frame_source.info = replace(frame_source.info, fps=fps, fps_estimated=estimated)
+        return frame_source
+
+    monkeypatch.setattr(pipeline_module, "FileFrameSource", estimated_source)
+    result, repository = process_video(source, tmp_path)
+    assert result.status == "completed"
+    event = repository.list_events()[0]
+    assert event["timing_estimated"] == 1
+    assert source_clip_ranges([event], event) is None
 
 
 def test_clip_includes_preroll_before_first_motion(tmp_path):

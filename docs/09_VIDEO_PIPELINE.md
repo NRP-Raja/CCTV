@@ -24,3 +24,12 @@ Cancellation is cooperative between frame reads and while copying uploads.
 An in-progress clip finalisation or FFmpeg conversion is allowed to finish
 before the worker exits. The application cannot guarantee cleanup after an
 abrupt server or operating-system termination.
+
+## UI-2 event metadata
+
+Each analysis run now supplies a unique ID and an FPS-fallback flag when
+creating events. Events from the same run can therefore share a source
+timeline without grouping by filename. Existing database rows are migrated
+with unknown values for these fields; neither their run identity nor timing
+reliability is reconstructed. The timeline represents recorded clip ranges,
+not inferred motion intervals.
