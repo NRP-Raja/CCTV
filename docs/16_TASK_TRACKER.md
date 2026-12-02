@@ -72,3 +72,21 @@ Record commits, test commands, evidence and decisions per ticket.
   event. Refreshing a nested page produced Streamlit health/host-config 404s
   in its console, although the page loaded; root navigation worked. No
   private footage was used.
+
+## UI-3 verification (pending review)
+
+- UI3-01–UI3-03: adaptive Streamlit grids on Analyse, Events and Zones; long
+  event labels wrap; media uses the available panel width; native sidebar
+  navigation collapses on narrow viewports. No custom CSS was added.
+- Automated: `python -m pytest -q` — 37 passed.
+- Manual responsive check: Windows, VS Code integrated Chromium 150.0.7871.250.
+  At 360, 390, 768, 1024 and 1440 px, Analyse, Events and Zones all had
+  `documentElement.scrollWidth === innerWidth`; no visible main-page controls
+  extended beyond the viewport. The selected-event player container fit at
+  each width (approximately 318, 348, 726, 554 and 469 px respectively).
+  At 360 px, the sidebar collapsed and could be expanded to reach all four
+  navigation links.
+- Limitation: the selected synthetic event referenced a clip returning HTTP
+  404, so this responsive check confirms the player container dimensions, not
+  playback. UI-2 playback evidence is recorded above. No private footage was
+  used.
