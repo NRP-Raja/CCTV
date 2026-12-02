@@ -26,3 +26,19 @@ The source timeline uses recorded clip start/end times, including pre-roll and
 quiet frames, and is omitted when source duration is unavailable. These times
 depend on video FPS metadata and are not guaranteed accurate for variable-frame-rate
 footage. A link opens the existing Events page for saved clips.
+
+## Event review
+
+The Events page filters recorded categories and statuses, and selecting a row
+opens its saved annotated clip and metadata. Category labels are shape-based
+estimates, not confirmed identification. A clip can be downloaded; deletion
+requires confirmation, and recording events cannot be deleted while active. Missing
+or inaccessible clips are reported without exposing their server paths.
+
+New analyses store a unique run ID and whether FPS timing was estimated.
+When grouping and timing are known, the source timeline shows saved clip
+ranges for the selected run, including pre-roll and quiet frames. Select a
+bar or use the event list; zero-length ranges are shown as points and selected
+through the list. Older events with unknown run identity or timing do not get
+an inferred timeline. Video metadata and variable frame rates can still affect
+timing accuracy.

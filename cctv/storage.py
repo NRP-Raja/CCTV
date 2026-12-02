@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 EVENT_COLUMNS = """
     id TEXT PRIMARY KEY,
     source_label TEXT NOT NULL,
@@ -14,6 +14,8 @@ EVENT_COLUMNS = """
     created_at TEXT NOT NULL,
     duration REAL NOT NULL DEFAULT 0,
     source_duration REAL NOT NULL DEFAULT 0,
+    analysis_id TEXT,
+    timing_estimated INTEGER,
     detection_count INTEGER NOT NULL DEFAULT 0,
     clip_path TEXT,
     category TEXT NOT NULL DEFAULT 'unknown',
@@ -95,6 +97,8 @@ class EventRepository:
     def _add_missing_columns(self, connection, columns: dict[str, str]) -> None:
         additions = {
             "source_duration": "REAL NOT NULL DEFAULT 0",
+            "analysis_id": "TEXT",
+            "timing_estimated": "INTEGER",
             "category": "TEXT NOT NULL DEFAULT 'unknown'",
             "zone": "TEXT",
             "pre_roll_seconds": "REAL NOT NULL DEFAULT 0",
@@ -150,6 +154,8 @@ class EventRepository:
         pre_roll_seconds: float,
         category: str = "unknown",
         zone: str | None = None,
+        analysis_id: str | None = None,
+        timing_estimated: bool | None = None,
     ) -> str:
         event_id = str(uuid.uuid4())
         with self._connect() as connection:
@@ -157,8 +163,8 @@ class EventRepository:
                 """
                 INSERT INTO events
                 (id, source_label, created_at, status, settings_json, settings_version,
-                 source_duration, pre_roll_seconds, category, zone)
-                VALUES (?, ?, ?, 'recording', ?, ?, ?, ?, ?, ?)
+                 source_duration, pre_roll_seconds, category, zone, analysis_id, timing_estimated)
+                VALUES (?, ?, ?, 'recording', ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     event_id,
@@ -170,6 +176,8 @@ class EventRepository:
                     max(0.0, pre_roll_seconds),
                     category,
                     zone,
+                    analysis_id,
+                    int(timing_estimated) if timing_estimated is not None else None,
                 ),
             )
         return event_id

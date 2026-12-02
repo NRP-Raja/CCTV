@@ -49,3 +49,26 @@ Record commits, test commands, evidence and decisions per ticket.
 - Limitations: cancellation waits for any ongoing clip finalisation; frame
   counts and source timing rely on video metadata. Real-world detection
   accuracy and assignment-brief compliance remain unverified.
+
+## UI-2 verification (pending review)
+
+- UI2-01–UI2-04: selectable event review, category/status filters, saved clip
+  playback, safe deletion and source-time clip timeline implemented on
+  `feat/UI2-events-review`. New run IDs and timing flags are stored without
+  guessing historical values.
+- Automated: `python -m pytest -q` — 37 passed; syntax compilation and
+  `git diff --check` passed. Tests include legacy migration, repeated filenames,
+  estimated FPS, filters, missing clips and deletion containment.
+- Synthetic browser check: Windows, Python 3.13, Streamlit 1.67, VS Code
+  integrated Chromium 150, 791 × 483 viewport. A 12-second, 160 × 120, 10-fps
+  source produced two events; selecting a timeline bar opened the other saved
+  clip. Playback advanced and the decoded browser frame contained green overlay
+  pixels. Confirmed deletion reached one-event and empty states. A two-minute
+  synthetic source displayed its 120-second timeline and recorded source range.
+  A synthetic zero-length metadata fixture displayed as a point.
+- Standalone headless Chrome 158.0.8127.38 and Edge 158.0.4370.45: timeline
+  selection and clip playback passed; downloaded bytes matched the saved
+  annotated file. The integrated browser did not expose a Playwright download
+  event. Refreshing a nested page produced Streamlit health/host-config 404s
+  in its console, although the page loaded; root navigation worked. No
+  private footage was used.

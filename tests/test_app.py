@@ -50,9 +50,103 @@ def _isolated_app(tmp_path, monkeypatch):
     project_dir = Path(__file__).resolve().parents[1]
     repo = EventRepository(tmp_path / "app.sqlite3")
     monkeypatch.setattr(ui_helpers, "get_repository", lambda: repo)
+    monkeypatch.setattr(ui_helpers, "DATA_DIR", tmp_path)
     monkeypatch.setattr(ui_helpers, "UPLOAD_DIR", tmp_path / "uploads")
     monkeypatch.setattr(ui_helpers, "CLIPS_DIR", tmp_path / "clips")
     return AppTest.from_file(str(project_dir / "app.py"), default_timeout=20).run()
+
+
+def _saved_event(repo, tmp_path, name, category, analysis_id="run-one"):
+    clips = tmp_path / "clips"
+    clips.mkdir(exist_ok=True)
+    clip = clips / name
+    clip.write_bytes(b"synthetic clip")
+    event_id = repo.create_event(
+        "source.mp4", {}, 10.0, 0.0, category=category,
+        analysis_id=analysis_id, timing_estimated=False,
+    )
+    repo.finalise_event(event_id, clip, 2.0, 3, "saved", started_at=1.0, ended_at=3.0)
+    return event_id, clip
+
+
+def test_events_selection_filters_and_missing_clip(tmp_path, monkeypatch):
+    app = _isolated_app(tmp_path, monkeypatch)
+    repo = ui_helpers.get_repository()
+    first, clip = _saved_event(repo, tmp_path, "one.mp4", "human")
+    second, _ = _saved_event(repo, tmp_path, "two.mp4", "vehicle")
+    app.switch_page("app_pages/events.py").run()
+    assert not app.exception
+    next(button for button in app.button if button.key == f"select_event_{first}").click().run()
+    assert app.session_state["selected_event_id"] == first
+    assert any(first in item.value for item in app.caption)
+    assert app.get("vega_lite_chart")
+    app.selectbox[0].select("Vehicle").run()
+    assert app.session_state["selected_event_id"] is None
+    assert not any(button.key == f"select_event_{first}" for button in app.button)
+    next(button for button in app.button if button.key == f"select_event_{second}").click().run()
+    assert app.session_state["selected_event_id"] == second
+    app.selectbox[0].select("All").run()
+    next(button for button in app.button if button.key == f"select_event_{first}").click().run()
+    clip.unlink()
+    app.run()
+    assert any("missing or unavailable" in item.value for item in app.warning)
+    assert not app.exception
+
+
+def test_events_deletion_requires_confirmation_and_preserves_outside_files(tmp_path, monkeypatch):
+    app = _isolated_app(tmp_path, monkeypatch)
+    repo = ui_helpers.get_repository()
+    event_id, clip = _saved_event(repo, tmp_path, "one.mp4", "human")
+    sidecar = clip.with_suffix(".json")
+    sidecar.write_text("{}")
+    app.switch_page("app_pages/events.py").run()
+    next(button for button in app.button if button.key == f"select_event_{event_id}").click().run()
+    delete = next(button for button in app.button if button.label == "Delete event")
+    assert delete.disabled
+    app.checkbox[0].check().run()
+    next(button for button in app.button if button.label == "Delete event").click().run()
+    assert not clip.exists()
+    assert not sidecar.exists()
+    assert repo.list_events() == []
+    assert any(link.value == "Analyse a video" for link in app.page_link)
+
+    outside = tmp_path / "outside.mp4"
+    outside.write_bytes(b"keep")
+    event_id = repo.create_event("other.mp4", {}, 10.0, 0.0)
+    repo.finalise_event(event_id, outside, 2.0, 3, "saved", started_at=1.0, ended_at=3.0)
+    app.run()
+    next(button for button in app.button if button.key == f"select_event_{event_id}").click().run()
+    assert any("missing or unavailable" in item.value for item in app.warning)
+    app.checkbox[0].check().run()
+    next(button for button in app.button if button.label == "Delete event").click().run()
+    assert any("outside the clips directory" in item.value for item in app.error)
+    assert outside.is_file()
+    assert len(repo.list_events()) == 1
+
+
+def test_events_status_filter_and_unavailable_metadata(tmp_path, monkeypatch):
+    app = _isolated_app(tmp_path, monkeypatch)
+    repo = ui_helpers.get_repository()
+    failed = repo.create_event("old.mp4", {}, 0, 0)
+    repo.finalise_event(failed, None, 0, 0, "failed", error_message="Clip failed")
+    cancelled = repo.create_event("old.mp4", {}, 0, 0)
+    repo.finalise_event(cancelled, None, 0, 0, "cancelled", error_message="Clip cancelled")
+    recording = repo.create_event("new.mp4", {}, 10, 0)
+    app.switch_page("app_pages/events.py").run()
+
+    app.selectbox[1].select("Failed").run()
+    next(button for button in app.button if button.key == f"select_event_{failed}").click().run()
+    assert any("Clip failed" in item.value for item in app.error)
+    assert any("timeline unavailable" in item.value for item in app.caption)
+    app.selectbox[1].select("Cancelled").run()
+    assert app.session_state["selected_event_id"] is None
+    next(button for button in app.button if button.key == f"select_event_{cancelled}").click().run()
+    assert any("Clip cancelled" in item.value for item in app.warning)
+    app.selectbox[1].select("Recording").run()
+    next(button for button in app.button if button.key == f"select_event_{recording}").click().run()
+    app.checkbox[0].check().run()
+    assert next(button for button in app.button if button.label == "Delete event").disabled
+    assert not app.exception
 
 
 def _video_bytes(tmp_path, name, motion=True):

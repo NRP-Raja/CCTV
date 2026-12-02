@@ -50,6 +50,8 @@ class EventRecorder:
         settings: DetectionSettings,
         category: str,
         zone: str | None,
+        analysis_id: str | None = None,
+        timing_estimated: bool | None = None,
     ):
         self.clips_dir = clips_dir.resolve()
         self.repository = repository
@@ -62,6 +64,8 @@ class EventRecorder:
         self.settings = settings
         self.category = category
         self.zone = zone
+        self.analysis_id = analysis_id
+        self.timing_estimated = timing_estimated
         self.event_id: str | None = None
         self.clip_path: Path | None = None
         self.writer = None
@@ -77,6 +81,8 @@ class EventRecorder:
             self.settings.pre_roll_seconds,
             category=self.category,
             zone=self.zone,
+            analysis_id=self.analysis_id,
+            timing_estimated=self.timing_estimated,
         )
         name = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.mp4"
         self.clip_path = self.clips_dir / name
