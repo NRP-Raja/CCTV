@@ -147,100 +147,101 @@ else:
     if not filtered:
         st.info("No events match these filters.")
     else:
-        list_column, detail_column = st.columns([4, 8], gap="medium")
-        with list_column:
-            st.subheader(f"{len(filtered)} event(s)")
-            for event in filtered:
-                title = f"{event['category'].title()} · {event['zone'] or 'Whole frame'}"
-                meta = (
-                    f"{_local_time(event['created_at'])} · {event['duration']:.1f} s · "
-                    f"{event['status']} · {_source_name(event['source_label'])} · {event['id'][:8]}"
-                )
-                if st.button(
-                    f"{title}\n{meta}",
-                    key=f"select_event_{event['id']}",
-                    type="primary" if event["id"] == selected_id else "secondary",
-                    width="stretch",
-                ):
-                    st.session_state.selected_event_id = event["id"]
-                    st.rerun()
-
-        with detail_column:
-            if selected_id is None:
-                st.info("Select an event to review its clip and details.")
-            else:
-                selected = next(item for item in filtered if item["id"] == selected_id)
-                st.subheader(f"{selected['category'].title()} · {selected['zone'] or 'Whole frame'}")
-                st.caption("Category is a shape-based estimate, not AI-confirmed identification.")
-                clip_path = resolve_clip_path(selected.get("clip_path"))
-                if selected["status"] in {"saved", "cancelled"} and clip_path and clip_path.is_file():
-                    try:
-                        clip_data = clip_path.read_bytes()
-                        st.video(clip_data, alt="Saved annotated motion event clip")
-                        if selected["status"] == "cancelled":
-                            st.caption("This is a partial clip from cancelled processing.")
-                            if selected.get("error_message"):
-                                st.caption(selected["error_message"])
-                        st.download_button(
-                            "Download clip",
-                            data=clip_data,
-                            file_name=clip_path.name,
-                            mime="video/mp4",
-                            icon=":material/download:",
-                        )
-                        st.caption("If playback fails in your browser, download the clip or retry.")
-                    except OSError:
-                        logging.getLogger("cctv.events").exception("Could not read saved clip")
-                        st.error("Could not read the saved clip. Check the local log and retry.")
-                elif selected["status"] == "failed":
-                    st.error(selected["error_message"] or "The event failed.")
-                elif selected["status"] == "cancelled":
-                    st.warning(selected["error_message"] or "The event was cancelled without a playable clip.")
-                elif selected["status"] == "recording":
-                    st.info("This event is still being recorded.")
-                else:
-                    st.warning("The saved event clip is missing or unavailable.")
-                if selected.get("warning_message"):
-                    st.warning(selected["warning_message"])
-
-                st.caption(f"Event ID: {selected['id']} · Status: {selected['status']}")
-                if clip_path:
-                    st.caption(f"Clip: {clip_path.name}")
-                st.caption(
-                    f"Source: {_source_name(selected['source_label'])} · "
-                    f"{selected['duration']:.1f} seconds · "
-                    f"{selected['detection_count']} motion frames"
-                )
-                start, end = selected.get("started_at"), selected.get("ended_at")
-                timing = selected.get("timing_estimated")
-                if start is not None and end is not None and 0 <= start <= end and timing is not None:
-                    label = "Source range" if timing == 0 else "Source range (estimated)"
-                    st.caption(f"{label}: {start:.1f}–{end:.1f} seconds")
-                else:
-                    st.caption("Source range unavailable.")
-                _render_timeline(events, selected)
-
-                alerts = repo.list_alerts(selected["id"])
-                if alerts:
-                    st.markdown("**Alerts and virtual light**")
-                    for alert in alerts:
-                        st.write(f"{alert['message']} · {_local_time(alert['created_at'])}")
-
-                confirm_delete = st.checkbox(
-                    "Confirm deleting this event and its clip", key=f"confirm_{selected['id']}"
-                )
-                if st.button(
-                    "Delete event",
-                    icon=":material/delete:",
-                    disabled=not confirm_delete or selected["status"] == "recording",
-                    key=f"delete_{selected['id']}",
-                ):
-                    try:
-                        _delete_event(repo, selected["id"])
-                        st.session_state.pop("selected_event_id", None)
+        with st.grid(2, min_column_width=360, gap="medium"):
+            with st.container():
+                st.subheader(f"{len(filtered)} event(s)")
+                for event in filtered:
+                    title = f"{event['category'].title()} · {event['zone'] or 'Whole frame'}"
+                    meta = (
+                        f"{_local_time(event['created_at'])} · {event['duration']:.1f} s · "
+                        f"{event['status']} · {_source_name(event['source_label'])} · {event['id'][:8]}"
+                    )
+                    if st.button(
+                        f"{title}\n{meta}",
+                        key=f"select_event_{event['id']}",
+                        type="primary" if event["id"] == selected_id else "secondary",
+                        width="stretch",
+                        wrap=True,
+                    ):
+                        st.session_state.selected_event_id = event["id"]
                         st.rerun()
-                    except OSError:
-                        logging.getLogger("cctv.events").exception("Could not delete event")
-                        st.error("Could not delete the event. Check the local log and retry.")
-                    except ValueError as exc:
-                        st.error(f"Could not delete the event: {exc}")
+
+            with st.container():
+                if selected_id is None:
+                    st.info("Select an event to review its clip and details.")
+                else:
+                    selected = next(item for item in filtered if item["id"] == selected_id)
+                    st.subheader(f"{selected['category'].title()} · {selected['zone'] or 'Whole frame'}")
+                    st.caption("Category is a shape-based estimate, not AI-confirmed identification.")
+                    clip_path = resolve_clip_path(selected.get("clip_path"))
+                    if selected["status"] in {"saved", "cancelled"} and clip_path and clip_path.is_file():
+                        try:
+                            clip_data = clip_path.read_bytes()
+                            st.video(clip_data, alt="Saved annotated motion event clip")
+                            if selected["status"] == "cancelled":
+                                st.caption("This is a partial clip from cancelled processing.")
+                                if selected.get("error_message"):
+                                    st.caption(selected["error_message"])
+                            st.download_button(
+                                "Download clip",
+                                data=clip_data,
+                                file_name=clip_path.name,
+                                mime="video/mp4",
+                                icon=":material/download:",
+                            )
+                            st.caption("If playback fails in your browser, download the clip or retry.")
+                        except OSError:
+                            logging.getLogger("cctv.events").exception("Could not read saved clip")
+                            st.error("Could not read the saved clip. Check the local log and retry.")
+                    elif selected["status"] == "failed":
+                        st.error(selected["error_message"] or "The event failed.")
+                    elif selected["status"] == "cancelled":
+                        st.warning(selected["error_message"] or "The event was cancelled without a playable clip.")
+                    elif selected["status"] == "recording":
+                        st.info("This event is still being recorded.")
+                    else:
+                        st.warning("The saved event clip is missing or unavailable.")
+                    if selected.get("warning_message"):
+                        st.warning(selected["warning_message"])
+
+                    st.caption(f"Event ID: {selected['id']} · Status: {selected['status']}")
+                    if clip_path:
+                        st.caption(f"Clip: {clip_path.name}")
+                    st.caption(
+                        f"Source: {_source_name(selected['source_label'])} · "
+                        f"{selected['duration']:.1f} seconds · "
+                        f"{selected['detection_count']} motion frames"
+                    )
+                    start, end = selected.get("started_at"), selected.get("ended_at")
+                    timing = selected.get("timing_estimated")
+                    if start is not None and end is not None and 0 <= start <= end and timing is not None:
+                        label = "Source range" if timing == 0 else "Source range (estimated)"
+                        st.caption(f"{label}: {start:.1f}–{end:.1f} seconds")
+                    else:
+                        st.caption("Source range unavailable.")
+                    _render_timeline(events, selected)
+
+                    alerts = repo.list_alerts(selected["id"])
+                    if alerts:
+                        st.markdown("**Alerts and virtual light**")
+                        for alert in alerts:
+                            st.write(f"{alert['message']} · {_local_time(alert['created_at'])}")
+
+                    confirm_delete = st.checkbox(
+                        "Confirm deleting this event and its clip", key=f"confirm_{selected['id']}"
+                    )
+                    if st.button(
+                        "Delete event",
+                        icon=":material/delete:",
+                        disabled=not confirm_delete or selected["status"] == "recording",
+                        key=f"delete_{selected['id']}",
+                    ):
+                        try:
+                            _delete_event(repo, selected["id"])
+                            st.session_state.pop("selected_event_id", None)
+                            st.rerun()
+                        except OSError:
+                            logging.getLogger("cctv.events").exception("Could not delete event")
+                            st.error("Could not delete the event. Check the local log and retry.")
+                        except ValueError as exc:
+                            st.error(f"Could not delete the event: {exc}")

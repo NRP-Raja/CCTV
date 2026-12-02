@@ -42,3 +42,18 @@ bar or use the event list; zero-length ranges are shown as points and selected
 through the list. Older events with unknown run identity or timing do not get
 an inferred timeline. Video metadata and variable frame rates can still affect
 timing accuracy.
+
+## Responsive layout
+
+Analyse, Events and Zones use Streamlit's native responsive grid for their
+paired panels. Each grid wraps below a 360 px minimum column width, so panels
+stack as the available content narrows; the native sidebar navigation remains
+collapsible on phone-sized viewports. Event buttons wrap long source names,
+and video players stretch to the width of their panel. No custom CSS or
+viewport-specific layout code is used.
+
+UI-3 was checked in the VS Code integrated Chromium browser at 360, 390, 768,
+1024 and 1440 px viewport widths. The browser reported no horizontal document
+overflow on Analyse, Events or Zones; the selected-event view and its player
+container also fit. See the UI-3 verification entry in the task tracker for
+the test details and fixture limitation.

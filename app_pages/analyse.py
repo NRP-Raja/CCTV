@@ -351,80 +351,80 @@ selected_sensitivity = next(
     "Medium",
 )
 
-left, right = st.columns([8, 4], gap="medium")
-with left:
-    st.subheader("Preview")
-    with st.container(border=True):
-        _render_job_monitor()
+with st.grid(2, min_column_width=360, gap="medium"):
+    with st.container():
+        st.subheader("Preview")
+        with st.container(border=True):
+            _render_job_monitor()
 
-with right:
-    st.subheader("Detection")
-    with st.container(border=True):
-        sensitivity_label = st.segmented_control(
-            "Sensitivity", ["Low", "Medium", "High"], default=selected_sensitivity,
-            key="sensitivity_label", persist_state="session",
-        )
-        min_area_pct = st.slider(
-            "Minimum size (% of frame)", 0.01, 10.0,
-            float(saved_settings.get("min_area_pct", 0.4)), 0.01,
-            key="analysis_min_area", persist_state="session",
-        )
-        pre_roll = st.slider(
-            "Pre-roll (seconds)", 0.0, 5.0, float(saved_settings.get("pre_roll_seconds", 2.0)), 0.5,
-            key="analysis_pre_roll", persist_state="session",
-        )
-        quiet_seconds = st.slider(
-            "Quiet period (seconds)", 0.5, 10.0, float(saved_settings.get("quiet_seconds", 1.5)), 0.5,
-            key="analysis_quiet_seconds", persist_state="session",
-        )
-        with st.expander("More settings"):
-            persistence = st.slider(
-                "Confirmation frames", 1, 15, int(saved_settings.get("persistence_frames", 3)),
-                key="analysis_persistence", persist_state="session",
+    with st.container():
+        st.subheader("Detection")
+        with st.container(border=True):
+            sensitivity_label = st.segmented_control(
+                "Sensitivity", ["Low", "Medium", "High"], default=selected_sensitivity,
+                key="sensitivity_label", persist_state="session",
             )
-            blur_size = st.slider(
-                "Blur size (pixels)", 1, 41, int(saved_settings.get("blur_size", 21)), 2,
-                key="analysis_blur", persist_state="session",
+            min_area_pct = st.slider(
+                "Minimum size (% of frame)", 0.01, 10.0,
+                float(saved_settings.get("min_area_pct", 0.4)), 0.01,
+                key="analysis_min_area", persist_state="session",
             )
-
-        zone_payload = repo.get_setting("motion_zones", [])
-        zones = tuple(MotionZone(**item) for item in zone_payload)
-        away_mode = bool(repo.get_setting("away_mode", False))
-        st.caption(f"{len(zones)} motion zone(s) configured. Away mode is {'on' if away_mode else 'off'}.")
-
-        ready = bool(
-            selected_upload and validation and validation["reported"]
-            and validation["info"] and not validation["error"]
-        )
-        if st.button(
-            "Start analysis", type="primary", icon=":material/play_arrow:",
-            disabled=not ready or busy or bool(job and not job["reported"]),
-        ):
-            try:
-                settings = DetectionSettings(
-                    sensitivity=sensitivity_labels[sensitivity_label or "Medium"],
-                    min_area_pct=min_area_pct,
-                    persistence_frames=persistence,
-                    quiet_seconds=quiet_seconds,
-                    pre_roll_seconds=pre_roll,
-                    blur_size=blur_size,
-                    zones=zones,
+            pre_roll = st.slider(
+                "Pre-roll (seconds)", 0.0, 5.0, float(saved_settings.get("pre_roll_seconds", 2.0)), 0.5,
+                key="analysis_pre_roll", persist_state="session",
+            )
+            quiet_seconds = st.slider(
+                "Quiet period (seconds)", 0.5, 10.0, float(saved_settings.get("quiet_seconds", 1.5)), 0.5,
+                key="analysis_quiet_seconds", persist_state="session",
+            )
+            with st.expander("More settings"):
+                persistence = st.slider(
+                    "Confirmation frames", 1, 15, int(saved_settings.get("persistence_frames", 3)),
+                    key="analysis_persistence", persist_state="session",
                 )
-                repo.set_setting("detection_settings", settings.to_dict())
-                cancel_event = threading.Event()
-                progress = PipelineProgress()
-                future = get_executor().submit(
-                    _run_analysis, selected_upload, settings, away_mode, cancel_event, progress, repo
+                blur_size = st.slider(
+                    "Blur size (pixels)", 1, 41, int(saved_settings.get("blur_size", 21)), 2,
+                    key="analysis_blur", persist_state="session",
                 )
-                st.session_state.analysis_job = {
-                    "future": future,
-                    "cancel": cancel_event,
-                    "progress": progress,
-                    "video_info": validation["info"],
-                    "reported": False,
-                }
-                st.session_state.analysis_result = None
-                st.rerun()
-            except (ValueError, OSError, RuntimeError) as exc:
-                logger.exception("Could not start analysis")
-                st.error(f"Could not start analysis: {exc}")
+
+            zone_payload = repo.get_setting("motion_zones", [])
+            zones = tuple(MotionZone(**item) for item in zone_payload)
+            away_mode = bool(repo.get_setting("away_mode", False))
+            st.caption(f"{len(zones)} motion zone(s) configured. Away mode is {'on' if away_mode else 'off'}.")
+
+            ready = bool(
+                selected_upload and validation and validation["reported"]
+                and validation["info"] and not validation["error"]
+            )
+            if st.button(
+                "Start analysis", type="primary", icon=":material/play_arrow:",
+                disabled=not ready or busy or bool(job and not job["reported"]),
+            ):
+                try:
+                    settings = DetectionSettings(
+                        sensitivity=sensitivity_labels[sensitivity_label or "Medium"],
+                        min_area_pct=min_area_pct,
+                        persistence_frames=persistence,
+                        quiet_seconds=quiet_seconds,
+                        pre_roll_seconds=pre_roll,
+                        blur_size=blur_size,
+                        zones=zones,
+                    )
+                    repo.set_setting("detection_settings", settings.to_dict())
+                    cancel_event = threading.Event()
+                    progress = PipelineProgress()
+                    future = get_executor().submit(
+                        _run_analysis, selected_upload, settings, away_mode, cancel_event, progress, repo
+                    )
+                    st.session_state.analysis_job = {
+                        "future": future,
+                        "cancel": cancel_event,
+                        "progress": progress,
+                        "video_info": validation["info"],
+                        "reported": False,
+                    }
+                    st.session_state.analysis_result = None
+                    st.rerun()
+                except (ValueError, OSError, RuntimeError) as exc:
+                    logger.exception("Could not start analysis")
+                    st.error(f"Could not start analysis: {exc}")
