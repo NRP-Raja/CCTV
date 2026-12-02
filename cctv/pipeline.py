@@ -32,6 +32,7 @@ class PipelineSnapshot:
     light_on: bool = False
     event_count: int = 0
     elapsed_seconds: float = 0.0
+    dropped_frames: int = 0
 
 
 class PipelineProgress:
@@ -50,6 +51,7 @@ class PipelineProgress:
                 light_on=snapshot.light_on,
                 event_count=snapshot.event_count,
                 elapsed_seconds=snapshot.elapsed_seconds,
+                dropped_frames=snapshot.dropped_frames,
             )
 
     def snapshot(self) -> PipelineSnapshot:
@@ -64,6 +66,7 @@ class PipelineProgress:
                 light_on=item.light_on,
                 event_count=item.event_count,
                 elapsed_seconds=item.elapsed_seconds,
+                dropped_frames=item.dropped_frames,
             )
 
 
@@ -177,6 +180,18 @@ class _PipelineRun:
                     break
                 ok, frame = self.source.read()
                 if not ok:
+                    if getattr(self.source, "is_live", False):
+                        if self.cancel_check():
+                            status = "cancelled"
+                            self._finish_event("cancelled", "Monitoring stopped by user.")
+                        else:
+                            status = "failed"
+                            self.error = (
+                                getattr(self.source, "error", None)
+                                or "The camera stopped producing frames."
+                            )
+                            if self.recorder:
+                                self._finish_event("cancelled", self.error)
                     break
                 self._process_frame(frame)
             if self.recorder:
@@ -286,6 +301,7 @@ class _PipelineRun:
                     light_on=self.alerts.light_on,
                     event_count=len(self.events),
                     elapsed_seconds=time.monotonic() - self.started_monotonic,
+                    dropped_frames=getattr(self.source, "dropped_frames", 0),
                 )
             )
 

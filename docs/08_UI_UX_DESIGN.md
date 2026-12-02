@@ -27,6 +27,21 @@ quiet frames, and is omitted when source duration is unavailable. These times
 depend on video FPS metadata and are not guaranteed accurate for variable-frame-rate
 footage. A link opens the existing Events page for saved clips.
 
+## Live monitor
+
+The optional Live monitor uses a camera attached to the computer running the
+Streamlit app. Selecting a camera index does not probe or open it; the user must
+press **Start monitoring**. The page shows an active camera indicator, monitoring
+stage, elapsed time, processing FPS, app-queue dropped-frame count, event count
+and latest frame. It has no percentage progress because a camera has no known
+frame total. **Stop monitoring** requests cooperative cancellation and
+finalisation of any active event. Navigating away also requests a stop.
+
+Frames are held in memory for detection. Annotated event clips and metadata are
+saved locally and can be reviewed on the Events page. This is not browser-camera
+access and does not upload footage. Automated tests use simulated captures;
+real-camera behavior has not been manually verified.
+
 ## Event review
 
 The Events page filters recorded categories and statuses, and selecting a row

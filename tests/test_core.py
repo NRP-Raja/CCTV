@@ -1,6 +1,8 @@
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+import time
 
 import cv2
 import numpy as np
@@ -11,11 +13,12 @@ from cctv.config import DetectionSettings, MotionZone
 from cctv.events import EventState, EventStateMachine
 from cctv.motion import MotionDetector
 import cctv.pipeline as pipeline_module
-from cctv.pipeline import PipelineProgress, VideoPipeline
+from cctv.pipeline import PipelineProgress, PipelineSnapshot, VideoPipeline
 from cctv.recorder import EventRecorder
 from cctv.storage import EventRepository
 from cctv.ui_helpers import source_clip_ranges
-from cctv.video import validate_video
+import cctv.video as video_module
+from cctv.video import CameraFrameSource, VideoInfo, validate_video
 
 
 FPS = 10
@@ -50,6 +53,107 @@ def process_video(path: Path, tmp_path: Path, **settings_overrides):
     return result, repository
 
 
+def test_live_pipeline_reports_camera_failure_and_closes_source(tmp_path):
+    class FailedLiveSource:
+        info = VideoInfo(64, 48, 25.0, 0, fps_estimated=True)
+        is_live = True
+        dropped_frames = 7
+        error = "Synthetic camera disconnect."
+
+        def __init__(self):
+            self.closed = False
+
+        def read(self):
+            return False, None
+
+        def close(self):
+            self.closed = True
+
+    source = FailedLiveSource()
+    progress = PipelineProgress()
+    repository = EventRepository(tmp_path / "events.sqlite3")
+    result = VideoPipeline(tmp_path / "clips", repository).process(
+        source, DetectionSettings(), progress=progress
+    )
+
+    assert result.status == "failed"
+    assert result.error == "Synthetic camera disconnect."
+    assert source.closed
+    assert progress.snapshot().dropped_frames == 7
+
+
+def test_live_pipeline_cancel_closes_source_without_reading(tmp_path):
+    class LiveSource:
+        info = VideoInfo(64, 48, 25.0, 0, fps_estimated=True)
+        is_live = True
+        dropped_frames = 0
+
+        def __init__(self):
+            self.closed = False
+            self.read_called = False
+
+        def read(self):
+            self.read_called = True
+            return True, np.zeros((48, 64, 3), dtype=np.uint8)
+
+        def close(self):
+            self.closed = True
+
+    source = LiveSource()
+    repository = EventRepository(tmp_path / "events.sqlite3")
+    result = VideoPipeline(tmp_path / "clips", repository).process(
+        source, DetectionSettings(), cancel_check=lambda: True
+    )
+
+    assert result.status == "cancelled"
+    assert source.closed
+    assert not source.read_called
+
+
+def test_live_pipeline_stop_saves_active_annotated_clip(tmp_path):
+    class SyntheticLiveSource:
+        info = VideoInfo(160, 120, FPS, 0)
+        is_live = True
+        dropped_frames = 2
+        error = None
+
+        def __init__(self):
+            self.frames = []
+            self.read_count = 0
+            self.closed = False
+            for frame_number in range(80):
+                frame = np.zeros((SIZE[1], SIZE[0], 3), dtype=np.uint8)
+                if 15 <= frame_number < 70:
+                    x = 10 + ((frame_number - 15) * 4) % 90
+                    cv2.rectangle(frame, (x, 30), (x + 29, 74), (230, 230, 230), -1)
+                self.frames.append(frame)
+
+        def read(self):
+            frame = self.frames[self.read_count]
+            self.read_count += 1
+            return True, frame
+
+        def close(self):
+            self.closed = True
+
+    source = SyntheticLiveSource()
+    repository = EventRepository(tmp_path / "events.sqlite3")
+    result = VideoPipeline(tmp_path / "clips", repository).process(
+        source,
+        DetectionSettings(persistence_frames=2, quiet_seconds=2.0, pre_roll_seconds=0.5),
+        cancel_check=lambda: source.read_count >= 45,
+    )
+
+    events = repository.list_events()
+    assert result.status == "cancelled"
+    assert source.closed
+    assert len(events) == 1
+    assert events[0]["status"] == "cancelled"
+    stored_clip = tmp_path / events[0]["clip_path"]
+    assert stored_clip.is_file()
+    assert result.clip_paths == [stored_clip.resolve()]
+
+
 def test_validate_video_rejects_missing(tmp_path):
     with pytest.raises(ValueError, match="does not exist"):
         validate_video(tmp_path / "missing.mp4")
@@ -70,6 +174,114 @@ def test_validate_video_rejects_empty_and_over_limit_files(tmp_path):
     path.write_bytes(b"1234")
     with pytest.raises(ValueError, match="upload limit"):
         validate_video(path, max_bytes=3)
+
+
+def test_camera_source_uses_directshow_and_counts_replaced_frames(monkeypatch):
+    class FakeCapture:
+        def __init__(self):
+            self.released = False
+
+        def isOpened(self):
+            return True
+
+        def set(self, _property, _value):
+            return True
+
+        def get(self, _property):
+            return 30.0
+
+        def read(self):
+            if self.released:
+                return False, None
+            time.sleep(0.001)
+            return True, np.zeros((48, 64, 3), dtype=np.uint8)
+
+        def release(self):
+            self.released = True
+
+    calls = []
+    capture = FakeCapture()
+
+    def open_capture(index, *backend):
+        calls.append((index, backend))
+        return capture
+
+    monkeypatch.setattr(video_module, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(video_module.cv2, "VideoCapture", open_capture)
+    source = CameraFrameSource(2)
+    try:
+        time.sleep(0.02)
+        ok, frame = source.read()
+        assert ok
+        assert frame.shape == (48, 64, 3)
+        assert source.info == VideoInfo(64, 48, 30.0, 0)
+        assert source.dropped_frames > 0
+        assert calls == [(2, (cv2.CAP_DSHOW,))]
+    finally:
+        source.close()
+        source.close()
+
+    assert capture.released
+
+
+def test_camera_source_falls_back_and_reports_unavailable_device(monkeypatch):
+    class UnavailableCapture:
+        def __init__(self):
+            self.released = False
+
+        def isOpened(self):
+            return False
+
+        def release(self):
+            self.released = True
+
+    calls = []
+    captures = []
+
+    def open_capture(index, *backend):
+        calls.append((index, backend))
+        capture = UnavailableCapture()
+        captures.append(capture)
+        return capture
+
+    monkeypatch.setattr(video_module, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(video_module.cv2, "VideoCapture", open_capture)
+    with pytest.raises(ValueError, match="Could not open camera 4"):
+        CameraFrameSource(4)
+
+    assert calls == [(4, (cv2.CAP_DSHOW,)), (4, ())]
+    assert all(capture.released for capture in captures)
+
+
+def test_camera_source_startup_failure_releases_device(monkeypatch):
+    class NoFramesCapture:
+        def __init__(self):
+            self.released = False
+
+        def isOpened(self):
+            return True
+
+        def set(self, _property, _value):
+            return True
+
+        def get(self, _property):
+            return 0.0
+
+        def read(self):
+            return False, None
+
+        def release(self):
+            self.released = True
+
+    capture = NoFramesCapture()
+    monkeypatch.setattr(video_module, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(video_module.cv2, "VideoCapture", lambda _index: capture)
+    monkeypatch.setattr(CameraFrameSource, "_startup_wait_seconds", 0.1)
+
+    with pytest.raises(ValueError, match="stopped returning frames"):
+        CameraFrameSource(0)
+
+    assert capture.released
 
 
 def test_validate_synthetic_video(tmp_path):

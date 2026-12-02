@@ -1,9 +1,9 @@
 # UI Roadmap — Phases 1–4
 
-**Status:** Proposed / not started as a roadmap.  
+**Status:** UI-1–UI-3 implemented; UI-4 optional local-camera implementation is automated-test verified, with physical-camera validation still pending.
 **Scope:** UI improvements from manual review, building on the existing analysis and event pipeline.  
 **Out of scope:** Phase 5 deployment/Railway — deliberately parked.  
-**Before coding:** Confirm the official brief and requirements; treat the current repository as the source of truth. Do not rewrite functioning pipeline logic without evidence.
+**Before assignment-dependent coding:** Confirm the official brief and requirements; treat the current repository as the source of truth. UI-4 was approved as an optional local stretch; do not claim assignment compliance. Do not rewrite functioning pipeline logic without evidence.
 
 ## Goal and order
 
@@ -14,7 +14,7 @@
 | UI-3 | Responsive layout | P1 | Main flows usable on desktop, tablet and phone widths |
 | UI-4 | Live webcam monitoring | P2 / assignment-dependent | Camera explicitly starts/stops; detected movement produces saved events |
 
-Recommended order: UI-1 → UI-2 → UI-3 → evaluate brief/feasibility → UI-4. Do not start UI-4 until phases 1–3 are stable.
+Recommended order: UI-1 → UI-2 → UI-3 → optional UI-4. UI-4 is implemented as a local stretch feature; the official brief remains unverified, so do not claim assignment compliance.
 
 ---
 
@@ -158,7 +158,7 @@ Show explicit stages, not a spinner with no explanation:
 
 # UI-4 — Live camera monitoring (assignment-dependent)
 
-**Purpose:** Optional live input. Confirm the assignment allows and rewards this before implementation.
+**Purpose:** Optional local live input. The implementation is a stretch feature; the official assignment brief remains unverified, so this does not establish rubric compliance.
 
 ### Architecture decision first
 - Local Streamlit/OpenCV capture can access a camera attached to the machine running the app.
@@ -168,29 +168,32 @@ Show explicit stages, not a spinner with no explanation:
 ### Tickets
 
 #### UI4-01 — Camera source and explicit controls
-- [ ] Camera selection if supported.
-- [ ] Camera does not start on page load.
-- [ ] Explicit Start monitoring / Stop monitoring.
-- [ ] Clear live/idle/error indicator and privacy notice.
-- [ ] Camera is released on Stop, error, page/session shutdown as far as framework allows.
+- [x] Camera selection if supported.
+- [x] Camera does not start on page load.
+- [x] Explicit Start monitoring / Stop monitoring.
+- [x] Clear live/idle/error indicator and privacy notice.
+- [x] Camera is released on Stop, error, page/session shutdown as far as framework allows.
 
 #### UI4-02 — Reuse detection pipeline
-- [ ] Reuse the existing detector/event recorder where feasible; avoid a parallel implementation.
-- [ ] Handle frames without a known total count; show elapsed monitoring time, FPS, event count and state instead of fake percentage.
-- [ ] Use configurable quiet-period logic to close clips.
-- [ ] Save annotated event clips and metadata into Events.
-- [ ] Stop finalises any active event safely.
-- [ ] Handle unavailable camera, permission denied, camera busy and frame read failure.
+- [x] Reuse the existing detector/event recorder where feasible; avoid a parallel implementation.
+- [x] Handle frames without a known total count; show elapsed monitoring time, FPS, event count and state instead of fake percentage.
+- [x] Use configurable quiet-period logic to close clips.
+- [x] Save annotated event clips and metadata into Events.
+- [x] Stop finalises any active event safely.
+- [x] Handle unavailable camera, permission denied, camera busy and frame read failure.
 
 #### UI4-03 — Privacy and performance
-- [ ] Camera indicator is always visible while active.
-- [ ] Document whether frames are stored, where, and for how long.
-- [ ] No camera starts automatically or uploads footage silently.
+- [x] Camera indicator is always visible while active.
+- [x] Document whether frames are stored, where, and for how long.
+- [x] No camera starts automatically or uploads footage silently.
 - [ ] Test at least a 60-second run; measure FPS/dropped frames and stability.
-- [ ] Test stop during motion and idle.
-- [ ] Do not commit camera footage, clips, database or credentials.
+- [ ] Test stop during motion and idle with a physical camera.
+- [x] Do not commit camera footage, clips, database or credentials.
 
 **Acceptance:** A consented test run starts only by user action, detects motion, saves a reviewable clip, and stops/releases the camera without crashing.
+
+Automated tests cover lifecycle and mocked-camera cases. Physical-camera
+acceptance remains pending; see the UI-4 verification entry in the task tracker.
 
 ---
 

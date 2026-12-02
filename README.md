@@ -14,6 +14,9 @@ annotated event clips. See the [documentation index](docs/README.md),
   recognition.
 - Review, filter, download and delete event clips; inspect event metadata and
   simulated away-mode alerts.
+- Optionally monitor a camera attached to the computer running the app. Live
+  monitoring starts only after an explicit action; frames are processed locally
+  and detected-event clips and metadata are stored locally.
 - Store clips and SQLite metadata locally. Optional FFmpeg converts saved
   clips to browser-friendly H.264 when available; the app reports when it
   cannot convert.
@@ -29,7 +32,11 @@ python -m streamlit run app.py
 
 Open the URL printed by Streamlit, select a supported video and choose
 **Start analysis**. FFmpeg is optional but recommended for browser playback of
-saved clips. Use only synthetic, licensed or consented footage.
+saved clips. To use the optional local webcam feature, open **Live monitor**,
+select the OpenCV camera index and choose **Start monitoring**; navigating away
+requests a safe stop. This accesses a camera attached to the machine running
+Streamlit, not the browser camera, and does not upload camera footage. Use only
+synthetic, licensed or consented footage.
 
 ## Tests
 
@@ -49,4 +56,6 @@ distance and camera angle can cause missed detections or false alarms.
 The official assignment brief and suitable labelled/consented evaluation
 footage have not been verified or supplied. Therefore rubric traceability,
 precision/recall, usability and performance claims remain outstanding; do not
-treat synthetic regression tests as real-world evaluation.
+treat synthetic regression tests as real-world evaluation. The optional webcam
+feature has been validated with simulated camera tests only; real-hardware
+stability and sustained-run performance remain unverified.
