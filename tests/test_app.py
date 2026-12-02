@@ -21,6 +21,7 @@ def test_streamlit_pages_load_without_exceptions(tmp_path, monkeypatch):
 
     for page in (
         "app_pages/events.py",
+        "app_pages/live.py",
         "app_pages/zones.py",
         "app_pages/help.py",
         "app_pages/analyse.py",
@@ -44,6 +45,45 @@ def test_completed_analysis_job_shows_idle_status(tmp_path, monkeypatch):
     app.run()
 
     assert any("Idle" in item.value for item in app.sidebar.markdown)
+
+
+def test_live_page_does_not_open_camera_until_start_and_reports_open_failure(
+    tmp_path, monkeypatch
+):
+    camera_attempts = []
+
+    def unavailable_camera(device_index):
+        camera_attempts.append(device_index)
+        raise ValueError("Synthetic camera unavailable.")
+
+    monkeypatch.setattr("cctv.video.CameraFrameSource", unavailable_camera)
+    app = _isolated_app(tmp_path, monkeypatch)
+    app.switch_page("app_pages/live.py").run()
+
+    assert not app.exception
+    assert camera_attempts == []
+    start = next(button for button in app.button if button.label == "Start monitoring")
+    start.click().run()
+    job = app.session_state["live_monitor_job"]
+    job["future"].result(timeout=10)
+    app.run()
+
+    assert not app.exception
+    assert camera_attempts == [0]
+    assert any("Synthetic camera unavailable." in item.value for item in app.error)
+
+
+def test_live_monitor_stops_when_navigating_to_another_page(tmp_path, monkeypatch):
+    app = _isolated_app(tmp_path, monkeypatch)
+    cancel = threading.Event()
+    app.session_state["live_monitor_job"] = {
+        "future": Future(),
+        "cancel": cancel,
+    }
+
+    app.switch_page("app_pages/events.py").run()
+
+    assert cancel.is_set()
 
 
 def _isolated_app(tmp_path, monkeypatch):

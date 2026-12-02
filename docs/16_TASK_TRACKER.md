@@ -20,8 +20,8 @@ Record commits, test commands, evidence and decisions per ticket.
 - P2-01/P2-02/P2-03/P2-04: `cctv/motion.py` and `cctv/zones.py` implement MOG2, sensitivity, proportional area filtering, zones and persistence.
 - P3-01/P3-02/P3-03: `cctv/pipeline.py`, `cctv/recorder.py` and `cctv/storage.py` implement event states, pre-roll, annotated clips, H.264 conversion when FFmpeg is available, metadata and migration.
 - P4-01/P4-02/P4-03/P4-04: `app.py` and `app_pages/` provide analysis, cancellation, event review, zones, alerts and privacy/help.
-- P5-01/P5-05: named include/exclude zones and simulated away-mode alerts are implemented. Webcam support, a trained person detector, exports and statistics remain unimplemented.
-- P6-02: `tests/test_core.py` and `tests/test_app.py`; latest run: `python -m pytest -q` — 16 passed.
+- P5-01/P5-02/P5-05: named include/exclude zones, optional local webcam monitoring and simulated away-mode alerts are implemented. A trained person detector, exports and statistics remain unimplemented.
+- P6-02: `tests/test_core.py` and `tests/test_app.py`; initial project run: `python -m pytest -q` — 16 passed. See UI-4 verification for the current full-suite result.
 - P6-04: limitations and privacy are described in the README and Help page.
 
 ## Outstanding evidence
@@ -90,3 +90,20 @@ Record commits, test commands, evidence and decisions per ticket.
   404, so this responsive check confirms the player container dimensions, not
   playback. UI-2 playback evidence is recorded above. No private footage was
   used.
+
+## UI-4 verification (manual hardware check pending)
+
+- UI4-01/UI4-02: explicit local-camera start/stop, camera index selection,
+  active status, watchdog/navigation cancellation, latest-frame queue and
+  existing detector/event-recorder reuse are implemented on
+  `feat/UI4-local-webcam`, stacked on UI-3. Camera access is local to the
+  Streamlit host; no browser camera or camera-footage upload is used.
+- Automated: `python -m pytest -q` — 45 passed. The added tests cover camera
+  backend fallback, frame replacement, startup failure cleanup, pipeline
+  failure/cancellation, saved partial clips, no camera opening on page load,
+  reported start failure and navigation cancellation.
+- `python -m compileall -q cctv app_pages tests` and `git diff --check` passed.
+- Manual hardware run (at least 60 seconds), stop during motion/idle, and
+  physical-camera release have not been verified. No physical camera was
+  opened during automated checks. Do not claim real-hardware stability or
+  assignment-brief compliance.
